@@ -1,7 +1,8 @@
 """
-AutoClickPro.py — Ponto de entrada (alias para ui/app.py).
+AutoClickPro.py — Ponto de entrada.
 
-Execute: python AutoClickPro.py
+Execute: python AutoClickPro.py             (interface Estúdio, em studio/)
+         python AutoClickPro.py --classica  (interface antiga, em ui/)
 Build:   python build.py
 """
 import os
@@ -39,6 +40,13 @@ def _acquire_single_instance_lock():
         return handle  # nova instância — manter referência viva
 
     # ── Mutex já existe: outra instância está aberta ─────────────────────
+    try:
+        from studio.app import show_running_instance
+        if show_running_instance():
+            sys.exit(0)
+    except ImportError:
+        pass   # sem PySide6: só a interface antiga pode estar aberta
+
     user32 = ctypes.windll.user32
     found = wt.HWND(0)
 
@@ -76,14 +84,25 @@ def _acquire_single_instance_lock():
     sys.exit(0)
 
 
+def _run() -> None:
+    if "--classica" not in sys.argv:
+        try:
+            import PySide6.QtWidgets  # noqa: F401
+        except ImportError:
+            pass   # instalação incompleta: a interface antiga ainda abre
+        else:
+            from studio.app import run
+            sys.exit(run())
+    from ui.app import AutoClickPro
+    AutoClickPro().mainloop()
+
+
 if __name__ == "__main__":
     _mutex = _acquire_single_instance_lock()
 
     _log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "error.log")
     try:
-        from ui.app import AutoClickPro
-        app = AutoClickPro()
-        app.mainloop()
+        _run()
     except Exception:
         with open(_log, "w", encoding="utf-8") as f:
             traceback.print_exc(file=f)

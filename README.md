@@ -24,7 +24,7 @@ Automatizador "faz tudo" pra Windows. Clica, digita, espera, decide, encadeia a�
 - **🎯 Stop Conditions** — para automaticamente se uma imagem aparece / pixel bate cor / variável atinge valor.
 - **📚 Galeria de Exemplos** — templates prontos para jogos, trabalho, integrações e hotstrings.
 - **💾 3 slots de perfis** + export/import JSON. O que está na tela é salvo sozinho e volta ao reabrir o app.
-- **🌗 Tema escuro/claro**, tray icon, fullscreen, hotkeys globais.
+- **🌗 Interface Estúdio** com modo escuro e claro, animações, tray icon, fullscreen, hotkeys globais.
 
 ---
 
@@ -81,7 +81,7 @@ Novo step que monitora um pixel específico da tela a 200Hz e age no instante em
 | `F10` | Inicia/para a Gravação |
 | `Pause/Break` | Pausa/Retoma o macro |
 
-Reconfiguráveis em **Configurações → Hotkeys**.
+Reconfiguráveis em **Ajustes → Teclas**.
 
 **Parada de emergência extra:** jogue o cursor pro canto superior esquerdo da tela rapidamente — para tudo instantaneamente.
 
@@ -90,10 +90,9 @@ Reconfiguráveis em **Configurações → Hotkeys**.
 ## 📱 Controle remoto via celular (ntfy.sh)
 
 1. Instale o app **ntfy** ([Play Store](https://play.google.com/store/apps/details?id=io.heckel.ntfy) / [App Store](https://apps.apple.com/us/app/ntfy/id1625396347)) — gratuito, open-source.
-2. Na aba **📡 Monitoramento**, clique em **Mostrar QR Code**.
+2. Na tela **Celular**, clique em **Conectar celular**. A conexão liga sozinha.
 3. Abra o app ntfy → `+` → escanear QR.
-4. Marque **🟢 Ativar Conexão** no PC.
-5. Pronto. Mande comandos pelo app:
+4. Pronto. Mande comandos pelo app:
 
 ### Comandos de macro
 
@@ -107,7 +106,7 @@ Reconfiguráveis em **Configurações → Hotkeys**.
 | `/screen` | Recebe screenshot da tela |
 | `/help` | Lista comandos disponíveis |
 
-### Comandos de sistema (opt-in na aba Monitoramento)
+### Comandos de sistema (opt-in na tela Celular)
 
 | Comando | O que faz |
 |---------|-----------|
@@ -129,7 +128,7 @@ Você também pode criar **Monitores** que disparam notificações quando algo a
 
 ## 📚 Galeria de Exemplos
 
-Templates prontos disponíveis em **📚 Exemplos**:
+Templates prontos disponíveis em **Exemplos**:
 
 | Categoria | Templates |
 |-----------|-----------|
@@ -147,7 +146,8 @@ Rodar do código fonte:
 
 ```bash
 pip install -r requirements.txt
-python AutoClickPro.py
+python AutoClickPro.py             # interface Estúdio
+python AutoClickPro.py --classica  # interface antiga
 ```
 
 Rodar os testes (não mexem no mouse nem nos seus perfis):
@@ -165,7 +165,8 @@ python build.py
 
 Estrutura:
 - `core/` — lógica de automação, sem UI (driver Windows, engine, OCR, ntfy, hotstrings, agendador)
-- `ui/` — interface Tkinter (app principal + diálogos)
+- `studio/` — interface Estúdio (PySide6): `controller.py` liga as telas ao motor, `schema.py` descreve os campos de cada passo
+- `ui/` — interface antiga (Tkinter), aberta com `--classica` ou se o PySide6 faltar
 - `profiles/` — perfis e configurações do usuário (gitignored)
 - `assets/` — ícones e recursos
 
@@ -175,6 +176,7 @@ Estrutura:
 
 | Versão | Destaques |
 |--------|-----------|
+| **v2.8** | Interface Estúdio: telas novas com animações, modo escuro e claro, busca de ações, marcação de pontos com lupa e cliques por tempo. Siglas com Shift, como `:oi:`, passam a funcionar |
 | **v2.7** | Correções: loops duplicados ao parar/iniciar rápido, parada no canto da tela em macros, vários monitores, sessão salva sozinha, repetições no perfil, gravador com arraste/duplo clique/teclas seguradas, `/resume` |
 | **v2.2** | Mutex de instância única (Local namespace), refactor `core/ai_client.py` _(removida na v2.6)_ |
 | **v2.1** | Step `http_request`, step `wait_pixel`, 9 comandos ntfy novos, agendador, templates de jogos (GPO, Naramo) e integrações (Discord, Telegram), correções de estabilidade |

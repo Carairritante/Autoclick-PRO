@@ -17,6 +17,10 @@ from typing import Callable
 import keyboard
 
 
+# Modificadores usados para escrever um caractere, não para dar um comando
+_TYPING_MODIFIERS = {"shift", "left shift", "right shift", "caps lock", "alt gr"}
+
+
 class HotstringManager:
     BUFFER_SIZE = 64
 
@@ -90,6 +94,8 @@ class HotstringManager:
     def _on_press(self, event) -> None:
         # Roda na thread do hook do `keyboard` — evitar trabalho pesado
         name = event.name or ""
+        if name in _TYPING_MODIFIERS:
+            return   # ":oi:" precisa do Shift no meio; apagar aqui impediria a sigla
         with self._lock:
             if name == "backspace":
                 if self._buffer:
@@ -103,7 +109,7 @@ class HotstringManager:
             elif len(name) == 1:
                 self._buffer.append(name)
             else:
-                # Tecla especial (shift, ctrl, F1, etc) — limpa buffer
+                # Tecla especial (ctrl, setas, F1, etc) — limpa buffer
                 self._buffer.clear()
                 return
             if len(self._buffer) > self.BUFFER_SIZE:

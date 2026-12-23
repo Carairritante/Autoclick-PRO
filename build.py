@@ -2,7 +2,7 @@
 build.py — Gera autoclick_pro.exe standalone via Nuitka.
 
 Uso:  python build.py
-Saída: dist/autoclick_pro.exe  (~50-80 MB, tudo embutido)
+Saída: dist/autoclick_pro.exe  (tudo embutido)
 
 Requisitos: pip install nuitka  (incluído em requirements.txt)
 Nota SmartScreen: na primeira execução em outro PC, Windows pode pedir confirmação.
@@ -55,7 +55,10 @@ def main() -> None:
         "--onefile",
         "--windows-console-mode=disable",
         "--include-package=core",
+        "--include-package=studio",
         "--include-package=ui",
+        "--enable-plugin=pyside6",
+        "--enable-plugin=tk-inter",      # interface antiga (--classica)
         "--include-package=keyboard",
         "--include-package=pyautogui",
         "--include-package=pynput",
@@ -67,7 +70,7 @@ def main() -> None:
     if icon:
         cmd.append(f"--windows-icon-from-ico={icon}")
 
-    cmd.append("ui/app.py")
+    cmd.append("AutoClickPro.py")
 
     print("Iniciando build com Nuitka...")
     print(" ".join(cmd))

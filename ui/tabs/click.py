@@ -475,7 +475,8 @@ class ClickMixin:
 
     def _capture_target_window(self) -> None:
         """Abre diálogo com lista de janelas abertas — escolha qual o autoclicker mira."""
-        from ui.window_picker import list_visible_windows, pick_window
+        from core.windows import list_visible_windows
+        from ui.window_picker import pick_window
         if not list_visible_windows():
             self._set_status("⚠  Nenhuma janela encontrada.")
             return

@@ -1097,7 +1097,7 @@ class SequentialRunner(_WorkerLoop):
         elif action == "wait_window":
             # Polling pelo título da janela até timeout. Pausa cooperativa respeitada.
             if step.window_title:
-                from ui.window_picker import list_visible_windows
+                from core.windows import list_visible_windows
                 target = step.window_title.lower()
                 # monotonic: imune a mudanças do relógio do sistema (NTP/DST)
                 deadline = time.monotonic() + (step.window_timeout_ms or 5000) / 1000 / spd

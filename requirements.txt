@@ -1,3 +1,4 @@
+PySide6-Essentials>=6.8
 pyautogui>=0.9.54
 keyboard>=0.13.5
 pystray>=0.19.4

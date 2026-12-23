@@ -595,7 +595,7 @@ class MonitorMixin:
         if not (title_substr or "").strip():
             self._ntfy.publish("❌ Uso: /window <parte do título>", priority=3)
             return
-        from ui.window_picker import list_visible_windows
+        from core.windows import list_visible_windows
         import ctypes
         needle = title_substr.lower().strip()
         for hwnd, title in list_visible_windows():
