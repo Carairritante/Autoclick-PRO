@@ -57,6 +57,44 @@ def _parse_type_tokens(text: str) -> list[tuple[str, str]]:
     return tokens
 
 
+def _to_number(text: str) -> int | float | None:
+    """Converte só quando o número representa o texto sem perda.
+
+    "00123" (CEP, código) e números com mais dígitos do que um float guarda
+    continuam texto: virariam 123 e um valor diferente do original.
+    """
+    text = text.strip()
+    for kind in (int, float):
+        try:
+            value = kind(text)
+        except ValueError:
+            continue
+        if str(value) == text and text[-1].isdigit():   # exclui "nan" e "inf"
+            return value
+    return None
+
+
+def _number_from_ocr(text: str) -> int | float:
+    """Primeiro número de um texto lido da tela; 0 se não houver nenhum.
+
+    Aceita separador de milhar ("1,234" e "1.234.567") e vírgula decimal ("12,5").
+    """
+    match = re.search(r"-?\d+(?:[.,]\d+)*", text)
+    if not match:
+        return 0
+    raw = match.group(0)
+    if re.fullmatch(r"-?[1-9]\d{0,2}(,\d{3})+(\.\d+)?", raw):
+        raw = raw.replace(",", "")
+    elif re.fullmatch(r"-?[1-9]\d{0,2}(\.\d{3})+(,\d+)?", raw):
+        raw = raw.replace(".", "").replace(",", ".")
+    else:
+        raw = raw.replace(",", ".")
+        whole, _, rest = raw.partition(".")
+        raw = f"{whole}.{rest.split('.')[0]}" if rest else whole
+    value = float(raw)
+    return int(value) if value.is_integer() else value
+
+
 class _WorkerLoop:
     """Base dos loops em thread: cada start() cria uma execução independente.
 
@@ -152,6 +190,9 @@ class ClickLoop(_WorkerLoop):
     def __init__(self, driver: WindowsDriver) -> None:
         super().__init__(driver)
         self._cfg: dict = {}
+        # Disparos da execução atual. A UI pode ler este contador quando quiser,
+        # em vez de receber um evento por clique (pesado no modo Turbo).
+        self.clicks = 0
 
         # Callbacks fornecidos pela UI — chamados a partir da thread do loop
         self.on_click: Callable[[], None] | None = None
@@ -210,6 +251,7 @@ class ClickLoop(_WorkerLoop):
 
     def start(self) -> None:
         """Inicia o loop em daemon thread."""
+        self.clicks = 0
         self._launch(self._loop, self._cfg, self.on_stop)
 
     def stop(self) -> None:
@@ -217,8 +259,10 @@ class ClickLoop(_WorkerLoop):
         self._halt()
 
     def _loop(self, cfg: dict, on_stop: Callable[[], None] | None) -> None:
-        self._run_clicks(cfg)
-        self._notify_stop(on_stop)
+        try:
+            self._run_clicks(cfg)
+        finally:
+            self._notify_stop(on_stop)
 
     def _run_clicks(self, cfg: dict) -> None:
         seq_index = 0
@@ -311,6 +355,7 @@ class ClickLoop(_WorkerLoop):
                         burst=cfg["burst"],
                     )
 
+            self.clicks += 1
             if self.on_click:
                 self.on_click()
 
@@ -378,8 +423,15 @@ class TypeLoop(_WorkerLoop):
         self._halt()
 
     def _loop(self, cfg: dict, on_stop: Callable[[], None] | None) -> None:
-        self._run_typing(cfg)
-        self._notify_stop(on_stop)
+        # O modo colar usa a área de transferência: devolve o que havia nela
+        saved = self._driver.get_clipboard_text() if cfg["paste_mode"] else ""
+        try:
+            self._run_typing(cfg)
+        finally:
+            if saved:
+                time.sleep(0.15)   # o app ainda pode estar lendo a última colagem
+                self._driver.set_clipboard_text(saved)
+            self._notify_stop(on_stop)
 
     def _run_typing(self, cfg: dict) -> None:
         delay = cfg["delay_s"]
@@ -427,6 +479,9 @@ class TypeLoop(_WorkerLoop):
                         self._sleep(_rand_interval())
                 if self._running and cfg.get("press_enter"):
                     self._driver.perform_type("key", "enter")
+                if paste_mode:
+                    # Não há caracteres para espaçar: o intervalo separa as colagens
+                    self._sleep(_rand_interval())
             except pyautogui.FailSafeException:
                 break
             except Exception as exc:
@@ -469,8 +524,12 @@ class TypeLoop(_WorkerLoop):
         self._sleep(0.08)
         if not self._running:
             return
-        pyautogui.hotkey("ctrl", "v")
+        self._driver.perform_type("key", "ctrl+v")   # scan code: aceito por jogos
         self._sleep(0.08)
+
+
+class _StepError(Exception):
+    """Falha em uma ação do macro, já com a mensagem que o usuário vai ler."""
 
 
 class MacroContext:
@@ -501,6 +560,10 @@ class MacroContext:
         # Teclas e botões segurados por key_down/mouse_down, para soltar no Stop
         self.held_keys: set[str] = set()
         self.held_buttons: set[str] = set()
+        # Condições de parada: valem em sub-macros e durante as esperas
+        self.stop_conditions: list = []
+        self.on_stop_condition: Callable[[str], None] | None = None
+        self.last_image_check = 0.0
 
 
 class SequentialRunner(_WorkerLoop):
@@ -586,6 +649,8 @@ class SequentialRunner(_WorkerLoop):
         loops = 0
         spd = max(0.1, speed)
         ctx = MacroContext()
+        ctx.stop_conditions = stop_conditions or []
+        ctx.on_stop_condition = on_stop_condition
         self._local.on_stop_condition = on_stop_condition
         # Mínimo de 1ms entre loops — sem isso, macros muito rápidos em jogos
         # (Roblox em particular) saturam o input queue e travam a janela.
@@ -599,12 +664,15 @@ class SequentialRunner(_WorkerLoop):
                 # tem if mal-balanceado, não deixa estado vazar entre loops
                 ctx.branch_stack = []
                 self._run_steps(steps, ctx, target_hwnd, spd,
-                                step_event=step_event, on_step=on_step,
-                                stop_conditions=stop_conditions or [],
-                                on_stop_condition=on_stop_condition)
+                                step_event=step_event, on_step=on_step)
                 if self._running:
-                    self._sleep(effective_loop_delay / spd / 1000)
+                    self._wait(effective_loop_delay / spd / 1000, ctx)
                 loops += 1
+        except Exception as exc:
+            # Sem isto o macro sumiria sem explicação para o usuário
+            self._end_run()
+            if on_stop_condition and self._cancel is self._local.cancel:
+                on_stop_condition(str(exc) or type(exc).__name__)
         finally:
             # Interrompido no meio: não deixa tecla ou botão preso no Windows
             if not self._running:
@@ -632,33 +700,16 @@ class SequentialRunner(_WorkerLoop):
         spd: float,
         step_event: threading.Event | None = None,
         on_step: Callable[[int], None] | None = None,
-        stop_conditions: list | None = None,
-        on_stop_condition: Callable[[str], None] | None = None,
     ) -> None:
         """Executa uma lista de steps. Reutilizável por call_macro (recursivo)."""
         i = 0
         while i < len(steps) and self._running:
-            # Pausa cooperativa — checada entre steps, não interrompe step em execução
-            if self._paused:
-                with self._pause_cond:
-                    while self._paused and self._running:
-                        self._pause_cond.wait(timeout=0.1)
-                if not self._running:
-                    break
-
+            # Pausa e stop conditions são checadas ANTES de cada step
+            self._hold_while_paused()
             self._check_failsafe()
+            self._apply_stop_conditions(ctx)
             if not self._running:
                 break
-
-            # Stop conditions são checadas ANTES de cada step
-            if stop_conditions:
-                triggered = self._check_stop_conditions(stop_conditions, ctx)
-                if triggered is not None:
-                    if on_stop_condition:
-                        try: on_stop_condition(triggered)
-                        except Exception: pass
-                    self._end_run()
-                    break
 
             step = steps[i]
             # Para wait, delay_ms É o tempo de espera; para os demais é pré-delay
@@ -674,16 +725,24 @@ class SequentialRunner(_WorkerLoop):
                         import random
                         wait_ms = random.randint(max(0, step.delay_ms_min or 0),
                                                   step.delay_ms_max)
-                    self._sleep(wait_ms / spd / 1000)
+                    self._wait(wait_ms / spd / 1000, ctx)
                 skip = 0
             else:
                 # Pré-delay só se NÃO estamos pulando (se/else/endif sempre processam)
                 is_skipping = any(s in ("skip", "skip_nested") for s in ctx.branch_stack)
                 if step.delay_ms > 0 and not is_skipping and step.action not in ("if", "else", "endif"):
-                    self._sleep(step.delay_ms / spd / 1000)
+                    self._wait(step.delay_ms / spd / 1000, ctx)
                 if not self._running:
                     break
-                skip = self._execute_step(step, ctx, target_hwnd, spd)
+                try:
+                    skip = self._execute_step(step, ctx, target_hwnd, spd)
+                except _StepError:
+                    raise   # veio de um macro chamado, já com a mensagem pronta
+                except pyautogui.FailSafeException:
+                    self._on_failsafe()
+                    break
+                except Exception as exc:
+                    raise _StepError(f"erro na ação {i + 1} ({step.action}): {exc}") from exc
             if on_step:
                 on_step(i)
             # Step-by-step debug: aguarda sinal da UI para avançar
@@ -693,6 +752,45 @@ class SequentialRunner(_WorkerLoop):
                 if not self._running:
                     break
             i += 1 + skip
+
+    def _hold_while_paused(self) -> float:
+        """Espera enquanto o macro estiver pausado. Retorna os segundos parados."""
+        if not self._paused:
+            return 0.0
+        begin = time.monotonic()
+        with self._pause_cond:
+            while self._paused and self._running:
+                self._pause_cond.wait(timeout=0.1)
+        return time.monotonic() - begin
+
+    def _wait(self, seconds: float, ctx: MacroContext) -> None:
+        """Espera respeitando Stop, pausa e condições de parada.
+
+        O tempo pausado não conta: uma espera de 60s continua de onde parou.
+        """
+        deadline = time.monotonic() + seconds
+        while self._running:
+            deadline += self._hold_while_paused()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            self._sleep(min(0.1, remaining))
+            if remaining > 0.1:
+                self._apply_stop_conditions(ctx)
+
+    def _apply_stop_conditions(self, ctx: MacroContext) -> None:
+        """Encerra o macro se alguma condição de parada disparou."""
+        if not ctx.stop_conditions or not self._running:
+            return
+        triggered = self._check_stop_conditions(ctx.stop_conditions, ctx)
+        if triggered is None:
+            return
+        if ctx.on_stop_condition and self._cancel is self._local.cancel:
+            try:
+                ctx.on_stop_condition(triggered)
+            except Exception:
+                pass
+        self._end_run()
 
     def _wait_for_image(self, step) -> tuple[int, int, int, int] | None:
         """Procura a imagem até image_timeout_ms, respondendo ao Stop na hora."""
@@ -706,13 +804,13 @@ class SequentialRunner(_WorkerLoop):
         return None
 
     def _resolve_var_value(self, value: str, ctx: MacroContext) -> str:
-        """Substitui {nome} pelos valores das variáveis. Retorna a string final."""
+        """Substitui {nome} e {$nome} pelos valores das variáveis."""
         if not value or "{" not in value:
             return value
         def repl(m: "re.Match") -> str:
             v = ctx.variables.get(m.group(1), "")
             return str(v)
-        return re.sub(r"\{(\w+)\}", repl, value)
+        return re.sub(r"\{(\$?\w+)\}", repl, value)
 
     def _notify_var(self, name: str, value: object) -> None:
         # Persiste em disco se a var e $-prefixada (convencao de persistencia)
@@ -728,10 +826,20 @@ class SequentialRunner(_WorkerLoop):
             except Exception:
                 pass
 
-    def _click_via_target(self, x: int, y: int, button: str, double: bool,
+    def _pixel_matches(self, x: int, y: int, rgb: list, tolerance: int) -> bool:
+        """True se a cor do pixel bate. Ponto fora da tela nunca bate."""
+        try:
+            color = self._driver.get_pixel_color(x, y)
+        except OSError:
+            return False
+        return all(abs(c - t) <= tolerance for c, t in zip(color, rgb))
+
+    def _click_via_target(self, x: int | None, y: int | None, button: str, double: bool,
                           target_hwnd: int) -> None:
         """Dispara clique respeitando janela-alvo: PostMessage se setada, senão SendInput."""
         if target_hwnd:
+            if x is None or y is None:      # clique "onde o cursor estiver"
+                x, y = self._driver.get_position()
             self._driver.perform_click_to_hwnd(
                 target_hwnd, x, y, button=button, double=double)
         else:
@@ -782,10 +890,8 @@ class SequentialRunner(_WorkerLoop):
             return present if (step.cond_op or "present") == "present" else (not present)
         if cond_type == "pixel":
             if step.color_rgb and len(step.color_rgb) == 3 and step.x is not None and step.y is not None:
-                r, g, b = self._driver.get_pixel_color(step.x, step.y)
-                tr, tg, tb = step.color_rgb
-                tol = step.color_tolerance
-                matched = (abs(r - tr) <= tol and abs(g - tg) <= tol and abs(b - tb) <= tol)
+                matched = self._pixel_matches(step.x, step.y, step.color_rgb,
+                                              step.color_tolerance)
                 return matched if (step.cond_op or "match") == "match" else (not matched)
         return False
 
@@ -798,7 +904,7 @@ class SequentialRunner(_WorkerLoop):
         """
         now = time.monotonic()
         # Throttle só nas conditions de imagem; primeira chamada sempre roda.
-        do_image = (now - getattr(ctx, "_last_img_cond_t", 0.0)) >= 0.25
+        do_image = (now - ctx.last_image_check) >= 0.25
         for sc in stop_conditions:
             if not getattr(sc, "enabled", True):
                 continue
@@ -810,10 +916,7 @@ class SequentialRunner(_WorkerLoop):
                     if self._driver.find_image_on_screen(sc.image_data, sc.image_threshold):
                         return sc.label or "image detectada"
                 elif t == "pixel" and sc.color_rgb and sc.x is not None and sc.y is not None:
-                    r, g, b = self._driver.get_pixel_color(sc.x, sc.y)
-                    tr, tg, tb = sc.color_rgb
-                    tol = sc.color_tolerance
-                    if (abs(r-tr) <= tol and abs(g-tg) <= tol and abs(b-tb) <= tol):
+                    if self._pixel_matches(sc.x, sc.y, sc.color_rgb, sc.color_tolerance):
                         return sc.label or "pixel match"
                 elif t == "var" and sc.var_name:
                     left = ctx.variables.get(sc.var_name, "")
@@ -823,7 +926,7 @@ class SequentialRunner(_WorkerLoop):
             except Exception:
                 pass
         if do_image:
-            ctx._last_img_cond_t = now
+            ctx.last_image_check = now
         return None
 
     def _execute_step(self, step, ctx: MacroContext, target_hwnd: int = 0,
@@ -931,20 +1034,12 @@ class SequentialRunner(_WorkerLoop):
                 deadline = time.monotonic() + (step.image_timeout_ms or 5000) / 1000 / spd
                 want_present = (step.image_wait_for or "present") == "present"
                 while self._running and time.monotonic() < deadline:
-                    # Respeita pausa cooperativa também aqui — wait_image pode
-                    # rodar por 30s+, não pode ignorar pause esse tempo todo.
-                    if self._paused:
-                        pause_start = time.monotonic()
-                        with self._pause_cond:
-                            while self._paused and self._running:
-                                self._pause_cond.wait(timeout=0.1)
-                        if not self._running:
-                            break
-                        # Estende o deadline pelo tempo pausado: se o usuário
-                        # pausa por 10s, o timeout não conta esse tempo. Sem
-                        # isso, pausa longa = timeout zerado ao retomar.
-                        deadline += time.monotonic() - pause_start
-                        continue
+                    # wait_image pode rodar por 30s+: respeita pausa (sem contar o
+                    # tempo pausado no timeout) e condições de parada
+                    deadline += self._hold_while_paused()
+                    self._apply_stop_conditions(ctx)
+                    if not self._running:
+                        break
                     found = self._driver.find_image_on_screen(
                         step.image_data, step.image_threshold,
                     )
@@ -966,27 +1061,14 @@ class SequentialRunner(_WorkerLoop):
                     and x is not None and y is not None):
                 deadline = time.monotonic() + (step.image_timeout_ms or 5000) / 1000 / spd
                 want_match = (step.image_wait_for or "present") == "present"
-                tr, tg, tb = step.color_rgb
-                tol = step.color_tolerance
                 matched = False
                 while self._running and time.monotonic() < deadline:
-                    if self._paused:
-                        pause_start = time.monotonic()
-                        with self._pause_cond:
-                            while self._paused and self._running:
-                                self._pause_cond.wait(timeout=0.1)
-                        if not self._running:
-                            break
-                        deadline += time.monotonic() - pause_start
-                        continue
-                    try:
-                        r, g, b = self._driver.get_pixel_color(x, y)
-                    except Exception:
-                        self._sleep(0.005)
-                        continue
-                    is_match = (abs(r - tr) <= tol
-                                and abs(g - tg) <= tol
-                                and abs(b - tb) <= tol)
+                    # O tempo pausado não conta no timeout
+                    deadline += self._hold_while_paused()
+                    if not self._running:
+                        break
+                    is_match = self._pixel_matches(x, y, step.color_rgb,
+                                                   step.color_tolerance)
                     if is_match == want_match:
                         matched = True
                         break
@@ -1020,10 +1102,7 @@ class SequentialRunner(_WorkerLoop):
                     self._driver.perform_type("key", step.key)
         elif action == "pixel_check":
             if step.color_rgb and len(step.color_rgb) == 3 and x is not None and y is not None:
-                r, g, b = self._driver.get_pixel_color(x, y)
-                tr, tg, tb = step.color_rgb
-                tol = step.color_tolerance
-                matched = (abs(r - tr) <= tol and abs(g - tg) <= tol and abs(b - tb) <= tol)
+                matched = self._pixel_matches(x, y, step.color_rgb, step.color_tolerance)
                 should_skip = (
                     (step.color_condition == "match"    and matched) or
                     (step.color_condition == "no_match" and not matched)
@@ -1071,16 +1150,7 @@ class SequentialRunner(_WorkerLoop):
                 text = self._driver.run_ocr(img, step.ocr_lang or "eng", step.ocr_whitelist)
                 ctx.last_ocr_text = text
                 if step.ocr_to_number:
-                    try:
-                        # Pega o primeiro número válido na string (Tesseract pode adicionar \n)
-                        m = re.search(r"-?\d+(?:\.\d+)?", text)
-                        if m:
-                            val = float(m.group(0))
-                            ctx.variables[step.ocr_var] = int(val) if val.is_integer() else val
-                        else:
-                            ctx.variables[step.ocr_var] = 0
-                    except (ValueError, TypeError):
-                        ctx.variables[step.ocr_var] = 0
+                    ctx.variables[step.ocr_var] = _number_from_ocr(text)
                 else:
                     ctx.variables[step.ocr_var] = text
                 self._notify_var(step.ocr_var, ctx.variables[step.ocr_var])
@@ -1102,15 +1172,11 @@ class SequentialRunner(_WorkerLoop):
                 # monotonic: imune a mudanças do relógio do sistema (NTP/DST)
                 deadline = time.monotonic() + (step.window_timeout_ms or 5000) / 1000 / spd
                 while self._running and time.monotonic() < deadline:
-                    if self._paused:
-                        pause_start = time.monotonic()
-                        with self._pause_cond:
-                            while self._paused and self._running:
-                                self._pause_cond.wait(timeout=0.1)
-                        if not self._running:
-                            break
-                        deadline += time.monotonic() - pause_start
-                        continue
+                    # O tempo pausado não conta no timeout
+                    deadline += self._hold_while_paused()
+                    self._apply_stop_conditions(ctx)
+                    if not self._running:
+                        break
                     try:
                         windows = list_visible_windows()
                     except Exception:
@@ -1131,12 +1197,8 @@ class SequentialRunner(_WorkerLoop):
                 resolved = self._resolve_var_value(step.var_value, ctx)
                 op = step.var_op or "set"
                 if op == "set":
-                    # Tenta armazenar como número se aplicável (facilita ops posteriores)
-                    try:
-                        f = float(resolved)
-                        ctx.variables[step.var_name] = int(f) if f.is_integer() else f
-                    except (ValueError, TypeError):
-                        ctx.variables[step.var_name] = resolved
+                    number = _to_number(resolved)
+                    ctx.variables[step.var_name] = resolved if number is None else number
                 elif op == "concat":
                     current = ctx.variables.get(step.var_name, "")
                     ctx.variables[step.var_name] = f"{current}{resolved}"
@@ -1245,7 +1307,8 @@ class SequentialRunner(_WorkerLoop):
         if not launch_target(target):
             return
         wait_s = max(1, int(step.target_wait_s or 8))
-        wait_for_target_window(target, timeout_s=float(wait_s))
+        wait_for_target_window(target, timeout_s=float(wait_s),
+                               keep_waiting=lambda: self._running)
 
     # ── Helper para fishing_pd_track ─────────────────────────────────────────
     def _do_fishing_pd_track(self, step, ctx: MacroContext) -> None:
@@ -1284,15 +1347,10 @@ class SequentialRunner(_WorkerLoop):
             _mss_inst = mss.mss()
             _use_mss = True
         except ImportError:
-            try:
-                from PIL import ImageGrab
-            except ImportError:
-                return
             _mss_inst = None
             _use_mss = False
 
-        region = (int(step.x), int(step.y),
-                  int(step.x + step.ocr_w), int(step.y + step.ocr_h))
+        region = (int(step.x), int(step.y), step.ocr_w, step.ocr_h)
         mss_region = {"left": region[0], "top": region[1],
                       "width": step.ocr_w, "height": step.ocr_h}
         guide  = np.array(step.color_rgb,        dtype=int)
@@ -1337,13 +1395,9 @@ class SequentialRunner(_WorkerLoop):
                     if is_holding:
                         self._driver.perform_mouse_up(button=button)
                         is_holding = False
-                    pause_start = time.monotonic()
-                    with self._pause_cond:
-                        while self._paused and self._running:
-                            self._pause_cond.wait(timeout=0.1)
+                    deadline += self._hold_while_paused()
                     if not self._running:
                         break
-                    deadline += time.monotonic() - pause_start
                     last_scan_time = time.monotonic()
                     continue
 
@@ -1354,7 +1408,7 @@ class SequentialRunner(_WorkerLoop):
                         # mss retorna BGRA; converte BGR -> RGB nas 3 primeiras chans
                         img = np.array(shot, dtype=np.uint8)[..., :3][..., ::-1]
                     else:
-                        img = np.array(ImageGrab.grab(bbox=region))
+                        img = np.array(self._driver.grab_screen(region))
                 except Exception:
                     self._sleep(0.05)
                     continue
