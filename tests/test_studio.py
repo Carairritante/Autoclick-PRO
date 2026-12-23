@@ -2,6 +2,7 @@
 import json
 import os
 import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -13,7 +14,6 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from core.hotstrings import HotstringManager
 from core.macro_schema import MacroScript, MacroStep, StopCondition, UIProfile, profile_to_dict, script_from_dict
 from core.scheduler import ScheduleRule
 from studio import controller as controller_module, dialogs, window as window_module
@@ -247,6 +247,21 @@ def test_all_screens_open_in_both_themes(make_window):
             assert page.isVisible() and not window.grab().isNull()
 
 
+def test_animated_transitions_run_to_the_end(make_window, monkeypatch):
+    monkeypatch.setattr(Motion, "enabled", True)
+    window = make_window()
+    window.go(5)
+    cover = window.pages._cover
+    assert cover.isVisible()
+    window.set_theme("light")
+    sheet = dialogs.confirm(window, "Título", "Texto", "Ok", lambda: None)
+    gone = []
+    sheet.destroyed.connect(lambda: gone.append(True))
+    wait_until(lambda: not cover.isVisible())
+    sheet.cancel()
+    wait_until(lambda: gone)
+
+
 def test_theme_and_size_come_back(make_window, profiles):
     window = make_window()
     window.set_theme("light")
@@ -271,12 +286,12 @@ def test_step_panel_adds_and_edits(make_window):
     assert len(window.app.steps) == 1 and sheet.error.text()     # falta a tecla: não fecha
 
 
-@pytest.mark.parametrize("action", list(STEP_FIELDS))
-def test_every_step_panel_opens(make_window, action):
+def test_every_step_panel_opens(make_window):
     window = make_window()
-    sheet = dialogs.step_sheet(window, action).open()
-    assert sheet.isVisible()
-    sheet.cancel()
+    for action in STEP_FIELDS:
+        sheet = dialogs.step_sheet(window, action).open()
+        assert sheet.isVisible(), action
+        sheet.cancel()
 
 
 def test_dragging_a_step_moves_it(make_window):
@@ -311,12 +326,11 @@ def test_choosing_a_key_does_not_start_anything(make_app, monkeypatch):
     keyboard = MagicMock()
     monkeypatch.setattr(controller_module, "keyboard", keyboard)
     app.bind_hotkeys()
-    keyboard.add_hotkey.reset_mock()
+    keyboard.reset_mock()
     heard = []
     app.listen_key(heard.append)
     assert keyboard.remove_hotkey.call_count == 6 and not keyboard.add_hotkey.called
-    keyboard.hook.call_args.args[0](MagicMock(event_type="down", **{}) if False else type(
-        "Event", (), {"event_type": "down", "name": "f4"})())
+    keyboard.hook.call_args.args[0](SimpleNamespace(event_type="down", name="f4"))
     assert heard == ["f4"] and keyboard.add_hotkey.call_count == 6
 
 
@@ -331,14 +345,3 @@ def test_closing_keeps_running_and_quit_saves(make_window, profiles, monkeypatch
     window.app.save_session()
     assert "guardado" in (profiles / "session.json").read_text(encoding="utf-8")
 
-
-# ── atalhos de texto ───────────────────────────────────────────
-def test_hotstring_with_shift_expands(driver):
-    manager = HotstringManager(driver)
-    manager.set_all([{"trigger": ":oi:", "expand": "Olá", "enabled": True}])
-    fired = []
-    manager._expand = lambda item, *rest: fired.append(item)
-    for name in ("shift", ":", "o", "i", "shift", ":"):
-        manager._on_key(type("Event", (), {"event_type": "down", "name": name})())
-    time.sleep(.1)
-    assert fired

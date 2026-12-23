@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import time
+from collections import deque
 
 from PySide6.QtCore import Qt, QTimer
 
@@ -32,6 +33,7 @@ class ClickPage(Page):
         super().__init__("Clicar sozinho", "Escolha a velocidade e aperte Começar.")
         self.window_, self.app = window, window.app
         self._custom = False
+        self._samples: deque[tuple[float, int]] = deque()   # (instante, total) do último segundo
         self.stack.addLayout(row(
             box(col(self._speed_card(), self._place_card(), self._until_card(), self._more_card(), 1, spacing=14)),
             self._live_card(), spacing=18))
@@ -262,6 +264,7 @@ class ClickPage(Page):
         key = self.app.prefs.hk_clk.upper()
         self.start.set_look("Parar" if on else "Começar", key=key, danger=on)
         self.hero.set_running(on, self.app.interval_ms())
+        self._samples.clear()
         self._clock.start() if on else self._clock.stop()
         self._show_counters()
 
@@ -273,7 +276,11 @@ class ClickPage(Page):
             hours, rest = divmod(spent, 3600)
             self.elapsed.setText(f"{hours}:{rest // 60:02}:{rest % 60:02}" if hours else f"{rest // 60}:{rest % 60:02}")
             now = time.monotonic()
-            last_second = sum(1 for moment in list(app.recent_clicks) if now - moment <= 1)
-            self.rate.setText(f"{last_second} no último segundo")
+            self._samples.append((now, app.clicks))
+            while now - self._samples[0][0] > 1.05:
+                self._samples.popleft()
+            since, before = self._samples[0]
+            rate = round((app.clicks - before) / (now - since)) if now > since else 0
+            self.rate.setText(f"{rate} por segundo")
         else:
             self.rate.setText("Os números do último uso ficam aqui." if app.clicks else "Pronto para começar.")

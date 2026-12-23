@@ -1,8 +1,6 @@
 """Janela principal: menu lateral, telas, avisos, bandeja e troca de tema."""
 from __future__ import annotations
 
-import os
-
 from PySide6.QtCore import QRect, Qt, QTimer
 from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
@@ -26,10 +24,6 @@ NAV = [("click", "Clicar"), ("type", "Digitar"), ("macro", "Macros"), ("bolt", "
        ("phone", "Celular"), ("tune", "Ajustes")]
 PAGES = [ClickPage, TypingPage, MacroPage, ShortcutsPage, SchedulePage, PhonePage, SettingsPage]
 ONBOARDING_VERSION = 1       # aumente para mostrar as boas-vindas de novo
-
-
-def window_config_path() -> str:
-    return os.path.join(paths.PROFILES_DIR, "window.json")
 
 
 class _Side(QWidget):
@@ -178,7 +172,7 @@ class Window(QWidget):
 
     # ── aparência ──────────────────────────────────────────────
     def _restore_look(self) -> None:
-        saved = read_json(window_config_path()) or {}
+        saved = read_json(paths.WINDOW_PATH) or {}
         theme.set_mode(saved.get("theme", "dark"))
         QApplication.instance().setStyleSheet(stylesheet())
         self.resize(1180, 780)
@@ -193,7 +187,7 @@ class Window(QWidget):
     def _save_look(self) -> None:
         place = self.normalGeometry()
         try:
-            write_json(window_config_path(), {"x": place.x(), "y": place.y(), "w": place.width(),
+            write_json(paths.WINDOW_PATH, {"x": place.x(), "y": place.y(), "w": place.width(),
                                               "h": place.height(), "theme": theme.mode})
         except OSError:
             pass   # perder a posição da janela não atrapalha o uso

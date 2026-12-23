@@ -82,11 +82,11 @@ class SchedulerWorker:
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
-        except (OSError, json.JSONDecodeError):
+            rules = [rule_from_dict(r) for r in data.get("rules", [])]
+        except (OSError, ValueError, TypeError, AttributeError):
             return
-        rules = data.get("rules", [])
         with self._lock:
-            self._rules = [rule_from_dict(r) for r in rules]
+            self._rules = rules
 
     def save(self, path: str) -> None:
         """Atomic write — evita corromper arquivo se app crashar no meio."""

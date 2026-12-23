@@ -4,6 +4,10 @@ Automatizador "faz tudo" pra Windows. Clica, digita, espera, decide, encadeia a�
 
 **Grátis. Sem login. Sem nuvem. Sem propaganda.**
 
+| Modo escuro | Modo claro |
+|---|---|
+| ![Tela Clicar no modo escuro](docs/estudio-escuro.png) | ![Tela Macros no modo claro](docs/estudio-claro.png) |
+
 ---
 
 ## ✨ Features principais

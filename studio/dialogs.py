@@ -375,7 +375,7 @@ class TargetSheet(Sheet):
         if target.url:
             sheet.add(label(target.url, "code"))
         if target.kind == "app":
-            exe.setPlaceholderText("Opcional: sem ele, o macro só traz a janela aberta")
+            exe.setPlaceholderText("Sem ele, o macro não consegue abrir o app fechado")
             sheet.add(col(label("Programa (.exe)", "mut"),
                           row(exe, Btn("Procurar", icon="folder", on_click=lambda: _browse_exe(sheet, exe))), spacing=6))
 
@@ -401,12 +401,15 @@ def suggest_target(info: dict) -> Target:
     title, process = info.get("title", ""), (info.get("process_name") or "").lower()
     url = get_browser_url_from_hwnd(info.get("hwnd", 0)) if process in BROWSERS else ""
     kind = "browser_url" if url else "app" if process else "window_title"
+    exe = info.get("exe_path", "") if kind == "app" else ""
+    if process == "applicationframehost.exe":
+        exe = ""       # apps da Microsoft Store: este processo só desenha a janela
     name = title
     if url:
         for suffix in (" - Google Chrome", " - Microsoft Edge", " — Mozilla Firefox", " - Brave"):
             name = name.removesuffix(suffix)
         name = name.strip() or url
-    return Target(name=name or process or "Janela sem título", kind=kind, url=url,
+    return Target(name=name or process or "Janela sem título", kind=kind, url=url, exe_path=exe,
                   title_pattern=title if kind == "window_title" else "",
                   title_hint=title.split(" - ")[0].strip()[:50], process_hint=process)
 

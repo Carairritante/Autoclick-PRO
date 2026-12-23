@@ -5,7 +5,6 @@ O motor chama de volta em outras threads: `post` traz tudo para a da interface.
 """
 from __future__ import annotations
 
-import collections
 import copy
 import json
 import os
@@ -115,10 +114,10 @@ class Controller(QObject):
         self.clicking = self.typing = self.macro_running = False
         self.recording = self.preparing = False
         self.external = ""                 # nome do perfil executado sem abrir no editor
-        self.clicks, self._click_start = 0, 0.0
-        self.recent_clicks: collections.deque[float] = collections.deque(maxlen=2000)
+        self._click_start = 0.0
         self.overlay_pos: tuple[int, int] | None = None
         self.variables: dict[str, str] = {}
+        self.phone_status = "disconnected"   # ou connecting, connected
         self._undo: list[list[MacroStep]] = []
         self._debug: threading.Event | None = None
         self._run_id = self._click_run = self._type_run = 0
@@ -146,7 +145,7 @@ class Controller(QObject):
         if not self.ntfy.get_allowed_cmds():
             self.ntfy.set_allowed_cmds(set(DEFAULT_COMMANDS))
         self.ntfy.on_command = lambda cmd, arg: self.post(lambda: self.remote.handle(cmd, arg))
-        self.ntfy.on_status_change = lambda _status: self.post(self.phone_changed.emit)
+        self.ntfy.on_status_change = lambda status: self.post(lambda: self._set_phone_status(status))
         self.ntfy.on_activity = lambda msg, status: self.post(lambda: self.activity.emit(msg, status))
         self.ntfy.on_pc_notify = lambda msg, title: self.post(lambda: self.tray_note.emit(msg, title))
         self.hotstrings.load(paths.HOTSTRINGS_PATH)
@@ -208,6 +207,11 @@ class Controller(QObject):
         s.interval_h, s.interval_m, s.interval_s, s.interval_ms = "0", "0", "0", str(max(1, ms))
 
     @property
+    def clicks(self) -> int:
+        """Cliques da última execução. O motor conta; a tela lê no próprio ritmo."""
+        return self.runner.get_click_loop().clicks
+
+    @property
     def elapsed(self) -> float:
         return time.monotonic() - self._click_start if self._click_start else 0.0
 
@@ -221,8 +225,7 @@ class Controller(QObject):
             return
         if self.typing:
             self.stop_typing()
-        self.clicks, self._click_start = 0, time.monotonic()
-        self.recent_clicks.clear()
+        self._click_start = time.monotonic()
         self.overlay_pos = None
         loop = self.runner.get_click_loop()
         loop.configure(
@@ -243,7 +246,6 @@ class Controller(QObject):
             rep_mode="count" if s.rep_mode == "count" else "infinite",
             rep_count=max(1, number(s.rep_count, default=1)),
             sound_enabled=self.prefs.sound,
-            on_click=self._count_click,
             on_overlay_update=self._note_position,
             on_stop=self._when_current("_click_run", self.stop_clicking),
             on_play_sound=self.play_tick,
@@ -253,11 +255,6 @@ class Controller(QObject):
             self._stop_after.start(max(1, number(s.rep_seconds, default=60)) * 1000)
         loop.start()
         self.running_changed.emit()
-
-    def _count_click(self) -> None:
-        """Na thread do motor: a tela lê estes números no próprio ritmo."""
-        self.clicks += 1
-        self.recent_clicks.append(time.monotonic())
 
     def _note_position(self, x: int, y: int) -> None:
         self.overlay_pos = (x, y)
@@ -396,7 +393,7 @@ class Controller(QObject):
 
     def _on_condition(self, why: str) -> None:
         self._stopped_by = why or "condição de parada"
-        self.toast.emit(f"Macro parado: {self._stopped_by}", "info")
+        self.toast.emit(f"Macro parado: {self._stopped_by}", "error" if self._stopped_by.startswith("erro") else "info")
         self._event("macro_stopped_by_cond", why)
 
     def _on_variable(self, name: str, value: object) -> None:
@@ -691,13 +688,17 @@ class Controller(QObject):
                     self.toast.emit(f"“{name}” começou", "success")
             except (OSError, TypeError, ValueError, AttributeError):
                 self.toast.emit(f"“{name}” não rodou: o macro não foi encontrado.", "error")
-        self.schedule_changed.emit()   # uma regra de uma vez só se desliga sozinha
+        self._saved_schedule()         # uma regra de uma vez só se desliga sozinha
 
     # ─────────────────────────────────────────────────────────────
     # Celular
     # ─────────────────────────────────────────────────────────────
     def save_phone(self) -> None:
         self._save("os ajustes do celular", lambda: self.ntfy.save(paths.NTFY_CONFIG_PATH))
+        self.phone_changed.emit()
+
+    def _set_phone_status(self, status: str) -> None:
+        self.phone_status = status
         self.phone_changed.emit()
 
     def set_phone_on(self, on: bool) -> None:

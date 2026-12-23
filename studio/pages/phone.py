@@ -111,9 +111,10 @@ class PhonePage(Page):
             return   # a linha já mostra o novo estado, no meio da animação
         ntfy = self.app.ntfy
         self.on.set(ntfy.is_running)
-        self.phone.set_connected(bool(ntfy.is_running))
-        self.state.setText("Ligada. O computador precisa de internet." if ntfy.is_running else
-                           "Desligada. Os avisos no computador também dependem dela.")
+        status = self.app.phone_status
+        self.phone.set_connected(status == "connected")
+        self.state.setText({"connected": "Conectada.", "connecting": "Conectando… confira a internet se demorar."}.get(
+            status, "Desligada. Os avisos no computador também dependem dela."))
         for cmd, line in self.commands.items():
             line.set(cmd in ntfy.get_allowed_cmds())
         clear(self.monitors)

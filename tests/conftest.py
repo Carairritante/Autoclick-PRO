@@ -61,7 +61,8 @@ def profiles(tmp_path, monkeypatch):
     for module in list(sys.modules.values()):
         if isinstance(module, types.ModuleType) and module.__name__.startswith(("core.", "ui.")):
             for name in ("PROFILES_DIR", "SESSION_PATH", "SCHEDULER_PATH", "NTFY_CONFIG_PATH",
-                         "HOTSTRINGS_PATH", "ONBOARDING_PATH", "PERSISTENT_VARS_PATH"):
+                         "HOTSTRINGS_PATH", "ONBOARDING_PATH", "PERSISTENT_VARS_PATH",
+                         "WINDOW_PATH", "ERROR_LOG_PATH"):
                 if hasattr(module, name):
                     monkeypatch.setattr(module, name, getattr(paths, name))
     return tmp_path

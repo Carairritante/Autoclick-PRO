@@ -27,9 +27,3 @@ def list_visible_windows(exclude_titles: tuple[str, ...] = ("AutoClick Pro",)
     user32.EnumWindows(cb_type(_cb), 0)
     windows.sort(key=lambda w: w[1].lower())
     return windows
-
-
-def bring_to_front(hwnd: int) -> None:
-    user32 = ctypes.windll.user32
-    user32.ShowWindow(hwnd, 9)   # SW_RESTORE
-    user32.SetForegroundWindow(hwnd)

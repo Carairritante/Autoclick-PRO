@@ -18,8 +18,12 @@ Roda 2 threads daemon enquanto ativo:
 """
 from __future__ import annotations
 
+import base64
+import collections
 import json
+import math
 import os
+import queue
 import secrets
 import threading
 import time
@@ -74,7 +78,7 @@ class Monitor:
     cooldown_s: int = 30                 # anti-spam: não dispara 2x no intervalo
     attach_screenshot: bool = False
     # Estado runtime (NÃO persistido — filtrado em save/load)
-    _last_fired_t: float = field(default=0.0, repr=False)
+    _last_fired_t: float = field(default=-math.inf, repr=False)
 
 
 class NtfyClient:
@@ -92,8 +96,11 @@ class NtfyClient:
     """
 
     SERVER = "https://ntfy.sh"
-    # ntfy mantém long-poll aberto ~30s; usamos 45s pra dar margem
-    SUBSCRIBE_TIMEOUT = 45
+    # O ntfy.sh manda um sinal de vida a cada 45s: sem nada em 90s, a rede caiu
+    SUBSCRIBE_TIMEOUT = 90
+    # Ao reconectar, busca o que chegou nesse meio-tempo. Comandos mais antigos
+    # que isto são descartados: um /shutdown de horas atrás não pode valer.
+    MAX_CATCH_UP_S = 180
     # Pausa entre tentativas de reconexão (backoff exponencial 2→4→8→16→30s).
     # Reseta pro inicial quando uma conexão dura > 5s ou recebe msg —
     # assim rede instável não escala indefinidamente.
@@ -117,11 +124,12 @@ class NtfyClient:
         # Vazio por padrão = nenhum comando funciona até user marcar.
         self._allowed_cmds: set[str] = set()
         self._running = False
-        self._sub_thread: threading.Thread | None = None
-        self._mon_thread: threading.Thread | None = None
-        # Session HTTP do subscribe — guardada pra ser fechada no stop()
-        # (interrompe o long-poll sem esperar timeout)
-        self._sub_session = None
+        # Cancelamento da conexão atual. Cada start() cria o seu, para que uma
+        # thread antiga, presa na leitura da rede, não volte a valer.
+        self._cancel = threading.Event()
+        # Envios feitos sem esperar a rede (ver publish_async)
+        self._outbox: queue.Queue = queue.Queue()
+        self._sender: threading.Thread | None = None
         # Callbacks pra UI (executados na thread do client; UI deve usar after())
         # on_command recebe (action, arg) — ex: ("run", "slot2"), ("status", "")
         self.on_command: Callable[[str, str], None] | None = None
@@ -156,21 +164,14 @@ class NtfyClient:
         return f"{self.SERVER}/autoclick-{self._topic_id}"
 
     @staticmethod
-    def _sanitize_header(value: str) -> str:
-        """Remove caracteres não-latin1 (emoji/CJK) que quebram HTTP headers.
+    def _header(value: str) -> str:
+        """Codifica o texto em RFC 2047 se tiver acento, emoji ou quebra de linha.
 
-        Bug raiz: `requests.put(headers={"Message": "📸 Screen"})` lança
-        UnicodeEncodeError porque urllib3 codifica headers como latin-1.
-        Sem isso, /screen (com emoji 📸 + anexo) falhava silenciosamente
-        pois a exception era engolida no `except Exception` do publish().
+        Cabeçalhos HTTP não aceitam esses caracteres crus; o ntfy decodifica.
         """
-        if not value:
+        if value.isascii() and value.isprintable():
             return value
-        try:
-            value.encode("latin-1")
-            return value  # já é latin-1, nada a fazer
-        except UnicodeEncodeError:
-            return value.encode("ascii", errors="ignore").decode("ascii").strip()
+        return f"=?UTF-8?B?{base64.b64encode(value.encode('utf-8')).decode()}?="
 
     def subscribe_deeplink(self) -> str:
         """Deeplink ntfy:// pro QR code.
@@ -202,6 +203,18 @@ class NtfyClient:
     # ─────────────────────────────────────────────────────────────
     # Publish (qualquer thread pode chamar)
     # ─────────────────────────────────────────────────────────────
+    def publish_async(self, message: str, **kwargs) -> None:
+        """Igual a publish(), mas sem esperar a rede: use na thread da interface."""
+        self._outbox.put((message, kwargs))
+        if self._sender is None or not self._sender.is_alive():
+            self._sender = threading.Thread(target=self._send_loop, daemon=True)
+            self._sender.start()
+
+    def _send_loop(self) -> None:
+        while True:
+            message, kwargs = self._outbox.get()
+            self.publish(message, **kwargs)
+
     def publish(self, message: str, title: str = "AutoClick Pro",
                  priority: int = 3, attach_screenshot: bool = False,
                  actions: list[dict] | None = None) -> bool:
@@ -219,10 +232,8 @@ class NtfyClient:
         except ImportError:
             return False
 
-        # HTTP headers só aceitam latin-1 — `requests` quebra com
-        # UnicodeEncodeError se houver emoji/CJK. Sanitiza pra ASCII.
         headers = {
-            "Title": self._sanitize_header(title),
+            "Title": self._header(title),
             "Priority": str(priority),
             "Tags": self.PC_SOURCE_TAG,
         }
@@ -236,7 +247,7 @@ class NtfyClient:
                 parts.append(
                     f"http, {label}, {self.topic_url()}, body={body}, clear=true"
                 )
-            headers["Actions"] = "; ".join(parts)
+            headers["Actions"] = self._header("; ".join(parts))
 
         try:
             if attach_screenshot:
@@ -245,8 +256,7 @@ class NtfyClient:
                     return self._post_text(message, headers)
                 headers["Filename"] = "screen.jpg"
                 # Mensagem vai no header `Message` (não body) quando há anexo
-                # → mesma sanitização anti-emoji que aplicamos no Title.
-                headers["Message"]  = self._sanitize_header(message) or "(screenshot)"
+                headers["Message"]  = self._header(message or "(captura da tela)")
                 r = requests.put(self.topic_url(), data=screenshot,
                                   headers=headers, timeout=15)
                 return r.ok
@@ -266,16 +276,16 @@ class NtfyClient:
             return False
 
     def _capture_screenshot_jpeg(self) -> bytes | None:
-        """Captura tela inteira, redimensiona pra 1280×720 max, comprime JPEG q=70.
+        """Captura todos os monitores, redimensiona pra 1280×720 max, comprime JPEG q=70.
 
         Retorna bytes do JPEG ou None se PIL/ImageGrab não disponível.
         Tamanho típico: 150-300KB (ntfy aceita até 2MB).
         """
         try:
-            from PIL import ImageGrab
             import io
-            img = ImageGrab.grab()
-            img.thumbnail((1280, 720))
+            img = self._driver.grab_screen()
+            # O limite de largura cresce com a tela: dois monitores continuam legíveis
+            img.thumbnail((max(1280, 720 * img.width // img.height), 720))
             buf = io.BytesIO()
             # Converte pra RGB se for RGBA (JPEG não suporta alpha)
             if img.mode != "RGB":
@@ -294,79 +304,71 @@ class NtfyClient:
         if not self._topic_id:
             return  # nada a fazer sem topic
         self._running = True
-        self._sub_thread = threading.Thread(target=self._subscribe_loop,
-                                              daemon=True)
-        self._mon_thread = threading.Thread(target=self._monitor_loop,
-                                              daemon=True)
-        self._sub_thread.start()
-        self._mon_thread.start()
-        if self.on_status_change:
-            try: self.on_status_change("connected")
-            except Exception: pass
+        cancel = self._cancel = threading.Event()
+        self._notify_status("connecting", cancel)
+        for loop in (self._subscribe_loop, self._monitor_loop):
+            threading.Thread(target=loop, args=(cancel,), daemon=True).start()
 
     def stop(self) -> None:
         if not self._running:
             return
         self._running = False
-        # Fecha a session HTTP pra interromper o long-poll imediatamente
-        # (senão esperaria até SUBSCRIBE_TIMEOUT pra detectar self._running=False)
-        if self._sub_session is not None:
-            try: self._sub_session.close()
-            except Exception: pass
-            self._sub_session = None
-        if self.on_status_change:
-            try: self.on_status_change("disconnected")
+        self._notify_status("disconnected", self._cancel)
+        self._cancel.set()
+
+    def _notify_status(self, status: str, cancel: threading.Event) -> None:
+        """Avisa a UI: "connecting", "connected" ou "disconnected"."""
+        if self.on_status_change and not cancel.is_set():
+            try: self.on_status_change(status)
             except Exception: pass
 
     @property
     def is_running(self) -> bool:
         return self._running
 
-    def _subscribe_loop(self) -> None:
-        """Long-poll no cmd topic via GET /topic/json (NDJSON stream).
+    def _subscribe_loop(self, cancel: threading.Event) -> None:
+        """Recebe os comandos via GET /topic/json (um JSON por linha), reconectando.
 
-        ntfy mantém a conexão aberta ~30s, depois fecha — reconectamos em loop.
-        Backoff exponencial em falhas: 2→4→8→16→30s. Reseta pra 2s sempre que
-        uma conexão dura >5s ou uma mensagem chega (sinal de "rede OK agora").
+        Backoff exponencial em falhas: 2→4→8→16→30s. Volta a 2s sempre que uma
+        conexão se firma. Ao reconectar, pede o que chegou com o PC desconectado.
         """
         try:
             import requests
         except ImportError:
             return
+        url = f"{self.topic_url()}/json"
         backoff = self.RECONNECT_BACKOFF_INITIAL_S
-        while self._running:
-            # monotonic: backoff reset baseado em tempo real decorrido, imune a NTP/DST
-            connect_t = time.monotonic()
+        last_alive: float | None = None   # relógio de parede: conta o PC suspenso
+        seen: collections.deque = collections.deque(maxlen=200)
+        while not cancel.is_set():
+            params = {}
+            if last_alive is not None:
+                gap = math.ceil(max(0.0, time.time() - last_alive)) + 1
+                if gap <= self.MAX_CATCH_UP_S:
+                    params["since"] = f"{gap}s"
             try:
-                self._sub_session = requests.Session()
-                with self._sub_session.get(
-                    f"{self.topic_url()}/json",
-                    stream=True,
-                    timeout=self.SUBSCRIBE_TIMEOUT,
-                ) as r:
+                with requests.get(url, params=params, stream=True,
+                                  timeout=self.SUBSCRIBE_TIMEOUT) as r:
+                    r.raise_for_status()
                     for line in r.iter_lines():
-                        if not self._running:
-                            break
-                        if not line:
-                            continue
-                        # Recebeu algo → conexão saudável, reseta backoff
+                        if cancel.is_set():
+                            return
+                        last_alive = time.time()
                         backoff = self.RECONNECT_BACKOFF_INITIAL_S
                         try:
                             event = json.loads(line)
-                        except (json.JSONDecodeError, UnicodeDecodeError):
+                        except ValueError:
                             continue
-                        # ntfy envia "open" no início, depois "message" pra cada msg
-                        if event.get("event") != "message":
-                            continue
-                        self._handle_message(event)
+                        if event.get("event") == "open":
+                            self._notify_status("connected", cancel)
+                        elif event.get("event") == "message" and event.get("id") not in seen:
+                            seen.append(event.get("id"))
+                            self._handle_message(event)
             except Exception:
                 pass  # rede caiu, timeout, etc — reconecta
-            # Conexão que sobreviveu > 5s = rede estava OK, reseta backoff
-            if time.monotonic() - connect_t > 5.0:
-                backoff = self.RECONNECT_BACKOFF_INITIAL_S
-            if self._running:
-                time.sleep(backoff)
-                backoff = min(backoff * 2.0, self.RECONNECT_BACKOFF_MAX_S)
+            self._notify_status("connecting", cancel)
+            cancel.wait(backoff)
+            backoff = min(backoff * 2.0, self.RECONNECT_BACKOFF_MAX_S)
 
     def _handle_message(self, event: dict) -> None:
         """Processa uma mensagem do stream: filtra echo, parsa cmd+arg, dispara.
@@ -405,9 +407,9 @@ class NtfyClient:
             try: self.on_command(action, arg)
             except Exception: pass
 
-    def _monitor_loop(self) -> None:
+    def _monitor_loop(self, cancel: threading.Event) -> None:
         """Avalia monitores image/pixel/text a cada N segundos."""
-        while self._running:
+        while not cancel.is_set():
             # monotonic: cooldown imune a mudanças do relógio do sistema
             now = time.monotonic()
             for mon in list(self._monitors):  # cópia: pode ser modificado pela UI
@@ -423,7 +425,7 @@ class NtfyClient:
                         self._fire_monitor(mon)
                 except Exception:
                     pass  # avaliação individual quebrou — segue pros outros
-            time.sleep(self.MONITOR_INTERVAL_S)
+            cancel.wait(self.MONITOR_INTERVAL_S)
 
     def _get_monitor_region(self, mon: Monitor) -> tuple[int, int, int, int] | None:
         """Retorna (x, y, w, h) da janela alvo, ou None pra tela inteira.
@@ -489,8 +491,8 @@ class NtfyClient:
             except Exception:
                 pass
         if mon.notify_phone:
-            self.publish(
-                message=message, title=title, priority=priority,
+            self.publish_async(
+                message, title=title, priority=priority,
                 attach_screenshot=mon.attach_screenshot,
                 actions=actions,
             )

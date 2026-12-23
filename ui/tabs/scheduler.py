@@ -193,6 +193,8 @@ class SchedulerMixin:
 
         Chamado pelo worker via app.after — já está na main thread.
         """
+        if rule.freq == "once":
+            self._save_scheduler()   # o worker acabou de desativar a regra
         if getattr(self, "_macro_running", False):
             self._set_status(f"⏰  '{rule.name}' pulado — outro macro está rodando.")
             self._refresh_sched_tree()

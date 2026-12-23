@@ -24,6 +24,7 @@ copy /y "instalar.bat"           "%TMPDIR%\AutoClickPro\" >nul
 copy /y "install_python.ps1"     "%TMPDIR%\AutoClickPro\" >nul
 copy /y "install_tesseract.ps1"  "%TMPDIR%\AutoClickPro\" >nul
 copy /y "README.txt"             "%TMPDIR%\AutoClickPro\" >nul
+copy /y "LICENSE"                "%TMPDIR%\AutoClickPro\" >nul
 
 REM Remover __pycache__ recursivamente (regenerado em runtime)
 for /d /r "%TMPDIR%\AutoClickPro" %%D in (__pycache__) do (

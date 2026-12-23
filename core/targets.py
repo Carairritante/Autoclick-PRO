@@ -18,19 +18,21 @@ Fluxo de captura:
 Fluxo de execucao (engine):
   1. Carrega alvo por id
   2. Tenta achar janela ja aberta — se sim, foca
-  3. Se nao, lanca via subprocess.Popen (exe direto ou shell pra deeplinks/URLs)
+  3. Se nao, abre pelo Windows (exe, atalho, URL ou deeplink)
   4. Aguarda janela aparecer (timeout configuravel)
 """
 from __future__ import annotations
 
 import ctypes
 import json
+import ntpath
 import os
+import re
 import subprocess
 import threading
 import time
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from typing import Callable
 import uuid
 
 from core.paths import PROFILES_DIR
@@ -104,7 +106,7 @@ class TargetManager:
                 known = Target.__dataclass_fields__
                 kwargs = {k: v for k, v in d.items() if k in known}
                 self._targets.append(Target(**kwargs))
-        except (json.JSONDecodeError, OSError):
+        except (ValueError, OSError, TypeError, AttributeError):
             self._targets = []
 
     def save(self, path: str = TARGETS_PATH) -> None:
@@ -154,8 +156,33 @@ class TargetManager:
 
 # ── Detecao de janela ativa (pra captura) ────────────────────────────────────
 
+def _window_title(hwnd: int) -> str:
+    length = _user32.GetWindowTextLengthW(hwnd)
+    buf = ctypes.create_unicode_buffer(length + 1)
+    _user32.GetWindowTextW(hwnd, buf, length + 1)
+    return buf.value.strip()
+
+
+def _process_path(hwnd: int) -> str:
+    """Caminho do executável dono da janela, ou "" se o Windows não informar."""
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    pid = ctypes.c_ulong(0)
+    _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    h = _kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = ctypes.c_ulong(1024)
+        if _kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+            return buf.value
+        return ""
+    finally:
+        _kernel32.CloseHandle(h)
+
+
 def get_foreground_window_info() -> dict:
-    """Retorna info da janela em foco. Dict com: hwnd, title, pid, process_name.
+    """Info da janela em foco: hwnd, title, process_name e exe_path.
 
     Em plataforma nao-Windows ou erro, retorna dict vazio.
     """
@@ -165,31 +192,12 @@ def get_foreground_window_info() -> dict:
         hwnd = _user32.GetForegroundWindow()
         if not hwnd:
             return {}
-        # Titulo
-        length = _user32.GetWindowTextLengthW(hwnd)
-        buf = ctypes.create_unicode_buffer(length + 1)
-        _user32.GetWindowTextW(hwnd, buf, length + 1)
-        title = buf.value.strip()
-        # PID
-        pid = ctypes.c_ulong(0)
-        _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        # Nome do processo via OpenProcess + QueryFullProcessImageName
-        process_name = ""
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        h = _kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
-        if h:
-            try:
-                buf2 = ctypes.create_unicode_buffer(512)
-                size = ctypes.c_ulong(512)
-                if _kernel32.QueryFullProcessImageNameW(h, 0, buf2, ctypes.byref(size)):
-                    process_name = os.path.basename(buf2.value)
-            finally:
-                _kernel32.CloseHandle(h)
+        path = _process_path(hwnd)
         return {
             "hwnd": int(hwnd),
-            "title": title,
-            "pid": int(pid.value),
-            "process_name": process_name,
+            "title": _window_title(hwnd),
+            "process_name": ntpath.basename(path),
+            "exe_path": path,
         }
     except Exception:
         return {}
@@ -237,8 +245,11 @@ def _scan_for_url(ctrl, depth: int, max_depth: int) -> str:
                     pattern = ctrl.GetValuePattern()
                     if pattern:
                         val = pattern.Value
-                        if val and (val.startswith("http") or val.startswith("about:")):
+                        if val and val.startswith(("http", "about:")):
                             return val
+                        # O Chrome mostra o endereço sem o "https://"
+                        if val and re.fullmatch(r"[\w-]+(\.[\w-]+)+(:\d+)?([/?#]\S*)?", val):
+                            return f"https://{val}"
             except Exception:
                 pass
         for child in ctrl.GetChildren():
@@ -252,68 +263,87 @@ def _scan_for_url(ctrl, depth: int, max_depth: int) -> str:
 
 # ── Detecao de janela ja aberta (pra execucao) ───────────────────────────────
 
-def find_window_by_hint(title_hint: str = "", process_hint: str = "") -> int:
-    """Procura uma janela aberta que case com title_hint OU process_hint.
+# Um mesmo processo hospeda programas diferentes: só o título distingue
+_SHARED_PROCESSES = {"explorer.exe", "applicationframehost.exe"}
 
-    Retorna hwnd (>0) se achou; 0 se nao. Match e case-insensitive e usa
-    substring (`in`). Se ambos estao vazios, retorna 0.
+
+def find_target_window(target: Target) -> int:
+    """hwnd da janela já aberta do alvo, ou 0.
+
+    A preferência é título e processo juntos. Para apps, basta o processo, porque
+    o título muda com o uso (música, documento). Para páginas não basta: qualquer
+    aba do navegador passaria pela página procurada.
     """
-    if _user32 is None or (not title_hint and not process_hint):
+    if _user32 is None:
         return 0
-    th = (title_hint or "").lower()
-    ph = (process_hint or "").lower()
-    found: list[int] = []
+    title = (target.title_hint or target.title_pattern or "").lower()
+    process = (target.process_hint or ntpath.basename(target.exe_path)).lower()
+    if target.kind == "window_title":
+        process = ""
+    if not title and (not process or target.kind == "browser_url"):
+        return 0
+    by_process_alone = target.kind == "app" and process and process not in _SHARED_PROCESSES
+    exact: list[int] = []
+    same_app: list[int] = []
 
     def _cb(hwnd, _):
         if not _user32.IsWindowVisible(hwnd):
             return True
-        length = _user32.GetWindowTextLengthW(hwnd)
-        if length == 0:
+        name = _window_title(hwnd).lower()
+        if not name or process and process not in ntpath.basename(_process_path(hwnd)).lower():
             return True
-        buf = ctypes.create_unicode_buffer(length + 1)
-        _user32.GetWindowTextW(hwnd, buf, length + 1)
-        title = buf.value.lower()
-        # Match por titulo
-        if th and th in title:
-            found.append(int(hwnd))
+        if title in name:
+            exact.append(int(hwnd))
             return False   # para de enumerar
-        # Match por processo
-        if ph:
-            pid = ctypes.c_ulong(0)
-            _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-            h = _kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
-            if h:
-                try:
-                    buf2 = ctypes.create_unicode_buffer(512)
-                    size = ctypes.c_ulong(512)
-                    if _kernel32.QueryFullProcessImageNameW(h, 0, buf2, ctypes.byref(size)):
-                        if ph in os.path.basename(buf2.value).lower():
-                            found.append(int(hwnd))
-                            _kernel32.CloseHandle(h)
-                            return False
-                finally:
-                    _kernel32.CloseHandle(h)
+        same_app.append(int(hwnd))
         return True
 
     cb_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
     _user32.EnumWindows(cb_type(_cb), 0)
-    return found[0] if found else 0
+    if exact:
+        return exact[0]
+    return same_app[0] if same_app and by_process_alone else 0
 
 
 def focus_window(hwnd: int) -> bool:
-    """Traz uma janela pra frente. Retorna True em sucesso."""
+    """Traz uma janela pra frente. Retorna True se ela ficou mesmo em foco."""
     if _user32 is None or not hwnd:
         return False
     try:
-        _user32.ShowWindow(hwnd, 9)   # SW_RESTORE
+        # Só se minimizada: SW_RESTORE também tira a janela do modo maximizado
+        if _user32.IsIconic(hwnd):
+            _user32.ShowWindow(hwnd, 9)   # SW_RESTORE
         _user32.SetForegroundWindow(hwnd)
-        return True
+        if _user32.GetForegroundWindow() != hwnd:
+            # O Windows só deixa trocar o foco quem recebeu a última entrada do
+            # usuário. Ligar-se à thread da janela atual dá essa permissão.
+            current = _user32.GetWindowThreadProcessId(_user32.GetForegroundWindow(), None)
+            mine = _kernel32.GetCurrentThreadId()
+            if _user32.AttachThreadInput(mine, current, True):
+                try:
+                    _user32.BringWindowToTop(hwnd)
+                    _user32.SetForegroundWindow(hwnd)
+                finally:
+                    _user32.AttachThreadInput(mine, current, False)
+        return _user32.GetForegroundWindow() == hwnd
     except Exception:
         return False
 
 
 # ── Lancamento (pra execucao) ────────────────────────────────────────────────
+
+def _shell_open(what: str, args: list | None = None) -> None:
+    """Abre como um duplo clique no Explorer: .exe, atalho, documento ou URL.
+
+    Programas que pedem administrador mostram o aviso do Windows, e o app inicia
+    na própria pasta (jogos costumam depender disso).
+    """
+    if "://" in what:
+        os.startfile(what)
+    else:
+        os.startfile(what, "open", subprocess.list2cmdline(args or []),
+                     ntpath.dirname(what) or None)
+
 
 def launch_target(target: Target) -> bool:
     """Lanca o target (app, browser_url, ou window_title).
@@ -321,45 +351,34 @@ def launch_target(target: Target) -> bool:
     Retorna True se lancou (ou se janela ja existia e foi focada).
     Para window_title: nao lanca nada — so tenta focar.
     """
-    # 1. Tenta achar janela ja aberta primeiro
-    hwnd = find_window_by_hint(target.title_hint, target.process_hint)
+    hwnd = find_target_window(target)
     if hwnd:
         focus_window(hwnd)
         return True
-    # 2. window_title nao tem como lancar — desistimos
-    if target.kind == "window_title":
-        return False
-    # 3. Lanca por tipo
-    CREATE_NO_WINDOW = 0x08000000
     try:
-        if target.kind == "app":
-            if not target.exe_path:
-                return False
-            args = [target.exe_path] + list(target.args or [])
-            subprocess.Popen(args, creationflags=CREATE_NO_WINDOW)
-            return True
-        elif target.kind == "browser_url":
-            if not target.url:
-                return False
+        if target.kind == "app" and target.exe_path:
+            _shell_open(target.exe_path, list(target.args or []))
+        elif target.kind == "browser_url" and target.url:
             if target.browser_exe:
-                subprocess.Popen([target.browser_exe, target.url],
-                                  creationflags=CREATE_NO_WINDOW)
+                _shell_open(target.browser_exe, [target.url])
             else:
-                # Browser padrao via 'start' do cmd — funciona com http(s)
-                # e deeplinks (discord:, spotify:, etc).
-                subprocess.Popen(["cmd", "/c", "start", "", target.url],
-                                  creationflags=CREATE_NO_WINDOW, shell=False)
-            return True
-    except Exception:
+                _shell_open(target.url)
+        else:
+            return False
+        return True
+    except OSError:
         return False
-    return False
 
 
-def wait_for_target_window(target: Target, timeout_s: float = 8.0) -> int:
-    """Aguarda a janela do target aparecer apos lancamento. Retorna hwnd ou 0."""
+def wait_for_target_window(target: Target, timeout_s: float = 8.0,
+                           keep_waiting: Callable[[], bool] = lambda: True) -> int:
+    """Aguarda a janela do target aparecer apos lancamento. Retorna hwnd ou 0.
+
+    keep_waiting: consultado a cada tentativa; False encerra a espera.
+    """
     deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        hwnd = find_window_by_hint(target.title_hint, target.process_hint)
+    while time.monotonic() < deadline and keep_waiting():
+        hwnd = find_target_window(target)
         if hwnd:
             focus_window(hwnd)
             return hwnd

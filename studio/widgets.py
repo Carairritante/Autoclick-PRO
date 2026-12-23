@@ -1205,7 +1205,7 @@ class _Cover(QWidget):
         shot = QPixmap(widget.size() * ratio)
         shot.setDevicePixelRatio(ratio)
         shot.fill(Qt.GlobalColor.transparent)
-        widget.render(shot, QPoint(), flags=QWidget.RenderFlag.DrawChildren)
+        widget.render(shot, QPoint(), renderFlags=QWidget.RenderFlag.DrawChildren)
         return shot
 
     def paintEvent(self, _event) -> None:  # noqa: N802

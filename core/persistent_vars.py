@@ -31,30 +31,39 @@ def is_persistent_name(name: str) -> bool:
     return bool(name) and name.startswith("$")
 
 
-def load_all() -> dict[str, Any]:
-    """Carrega todas as variaveis persistentes do disco. Falha = dict vazio."""
+def _read() -> dict[str, Any]:
+    """Conteúdo do arquivo; vazio se não existir ou estiver danificado."""
     try:
-        if not os.path.exists(PERSISTENT_VARS_PATH):
-            return {}
         with open(PERSISTENT_VARS_PATH, encoding="utf-8") as f:
             data = json.load(f)
-        if not isinstance(data, dict):
-            return {}
-        return data
-    except Exception:
+    except (OSError, ValueError):
         return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write(data: dict[str, Any]) -> bool:
+    """Grava em arquivo temporário e troca: uma queda no meio não apaga nada."""
+    tmp = PERSISTENT_VARS_PATH + ".tmp"
+    try:
+        os.makedirs(PROFILES_DIR, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, PERSISTENT_VARS_PATH)
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def load_all() -> dict[str, Any]:
+    """Carrega todas as variaveis persistentes do disco. Falha = dict vazio."""
+    with _LOCK:
+        return _read()
 
 
 def save_all(data: dict[str, Any]) -> bool:
     """Grava o dict inteiro no disco. Retorna True se sucesso."""
-    try:
-        os.makedirs(PROFILES_DIR, exist_ok=True)
-        with _LOCK:
-            with open(PERSISTENT_VARS_PATH, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
-        return True
-    except Exception:
-        return False
+    with _LOCK:
+        return _write(data)
 
 
 def save_one(name: str, value: Any) -> bool:
@@ -62,35 +71,14 @@ def save_one(name: str, value: Any) -> bool:
     if not is_persistent_name(name):
         return False
     with _LOCK:
-        try:
-            data = {}
-            if os.path.exists(PERSISTENT_VARS_PATH):
-                with open(PERSISTENT_VARS_PATH, encoding="utf-8") as f:
-                    data = json.load(f)
-                if not isinstance(data, dict):
-                    data = {}
-            data[name] = value
-            os.makedirs(PROFILES_DIR, exist_ok=True)
-            with open(PERSISTENT_VARS_PATH, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
-            return True
-        except Exception:
-            return False
+        return _write({**_read(), name: value})
 
 
 def delete_one(name: str) -> bool:
     """Remove uma variavel do arquivo. Retorna True se removeu."""
     with _LOCK:
-        try:
-            if not os.path.exists(PERSISTENT_VARS_PATH):
-                return False
-            with open(PERSISTENT_VARS_PATH, encoding="utf-8") as f:
-                data = json.load(f)
-            if not isinstance(data, dict) or name not in data:
-                return False
-            del data[name]
-            with open(PERSISTENT_VARS_PATH, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
-            return True
-        except Exception:
+        data = _read()
+        if name not in data:
             return False
+        del data[name]
+        return _write(data)

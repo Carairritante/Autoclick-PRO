@@ -66,7 +66,11 @@ class Capture:
         """Lê ponto e cor sob o cursor depois de 3 s. Funciona até em jogos em tela cheia."""
         def read() -> None:
             x, y = (int(v) for v in self._app.driver.get_position())
-            done(Picked(x, y, rgb=[int(c) for c in self._app.driver.get_pixel_color(x, y)]))
+            try:
+                rgb = [int(c) for c in self._app.driver.get_pixel_color(x, y)]
+            except OSError:      # o mouse saiu da área visível
+                rgb = None
+            done(Picked(x, y, rgb=rgb))
 
         self._app.count_down(text, 3, read)
 

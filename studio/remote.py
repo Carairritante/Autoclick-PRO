@@ -1,6 +1,7 @@
 """Comandos que o celular envia pelo ntfy. A lista permitida já foi filtrada pelo cliente."""
 from __future__ import annotations
 
+import ctypes
 import os
 import subprocess
 import threading
@@ -9,7 +10,8 @@ import keyboard
 
 from core import paths
 from core.macro_schema import MacroScript, load_script
-from core.windows import bring_to_front, list_visible_windows
+from core.targets import focus_window
+from core.windows import list_visible_windows
 
 _NO_WINDOW = 0x08000000   # CREATE_NO_WINDOW
 
@@ -46,9 +48,8 @@ class Remote:
         self.app = app
 
     def reply(self, text: str, **options) -> None:
-        """Responde sem travar a janela enquanto a rede não responde."""
         options.setdefault("priority", 2)
-        threading.Thread(target=self.app.ntfy.publish, args=(text,), kwargs=options, daemon=True).start()
+        self.app.ntfy.publish_async(text, **options)
 
     def handle(self, cmd: str, arg: str = "") -> None:
         action = getattr(self, f"_cmd_{cmd}", None)
@@ -149,8 +150,12 @@ class Remote:
         self.reply("✅ Desligamento cancelado")
 
     def _cmd_sleep(self, _arg: str) -> None:
-        subprocess.Popen(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"], creationflags=_NO_WINDOW)
-        self.reply("😴 Suspendendo o computador", priority=3)
+        def suspend() -> None:
+            # Avisa antes: suspenso, não há rede. A chamada direta evita hibernar por engano.
+            self.app.ntfy.publish("😴 Suspendendo o computador", priority=3)
+            ctypes.windll.powrprof.SetSuspendState(False, False, False)
+
+        threading.Thread(target=suspend, daemon=True).start()
 
     def _cmd_lock(self, _arg: str) -> None:
         subprocess.Popen(["rundll32.exe", "user32.dll,LockWorkStation"], creationflags=_NO_WINDOW)
@@ -195,7 +200,7 @@ class Remote:
             return
         for hwnd, title in list_visible_windows():
             if arg.lower() in title.lower():
-                bring_to_front(hwnd)
+                focus_window(hwnd)
                 self.reply(f"🪟 Na frente: {title[:40]}")
                 return
         self.reply(f"❌ Nenhuma janela com “{arg}”.", priority=3)
