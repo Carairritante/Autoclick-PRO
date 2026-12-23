@@ -57,7 +57,89 @@ def _parse_type_tokens(text: str) -> list[tuple[str, str]]:
     return tokens
 
 
-class ClickLoop:
+class _WorkerLoop:
+    """Base dos loops em thread: cada start() cria uma execução independente.
+
+    O sinal de cancelamento pertence à execução, não ao objeto. Assim, parar e
+    iniciar rápido não "ressuscita" a thread anterior que ainda estava dormindo.
+    """
+
+    _SLEEP_SLICE_S = 0.05   # atraso máximo para reagir ao Stop durante esperas
+
+    def __init__(self, driver: WindowsDriver) -> None:
+        self._driver = driver
+        self._thread: threading.Thread | None = None
+        self._cancel: threading.Event | None = None   # execução atual
+        self._local = threading.local()               # execução desta thread
+
+    def _launch(self, target: Callable[..., None], *args) -> None:
+        self._halt()
+        cancel = threading.Event()
+        self._cancel = cancel
+
+        def _worker() -> None:
+            self._local.cancel = cancel
+            target(*args)
+
+        self._thread = threading.Thread(target=_worker, daemon=True)
+        self._thread.start()
+
+    def _halt(self) -> None:
+        """Cancela a execução atual, vista de fora da thread do loop."""
+        cancel, self._cancel = self._cancel, None
+        if cancel is not None:
+            cancel.set()
+
+    @property
+    def _running(self) -> bool:
+        """Dentro do loop: esta execução segue ativa? Fora: há execução ativa?"""
+        cancel = getattr(self._local, "cancel", None) or self._cancel
+        return cancel is not None and not cancel.is_set()
+
+    @property
+    def is_running(self) -> bool:
+        return self._running
+
+    def _end_run(self) -> None:
+        """Encerra a execução a partir da própria thread do loop."""
+        self._local.cancel.set()
+
+    def _notify_stop(self, on_stop: Callable[[], None] | None) -> None:
+        """Avisa a UI, a menos que ela mesma tenha parado ou já haja outra execução."""
+        if on_stop and self._cancel is self._local.cancel:
+            on_stop()
+
+    def _failsafe_hit(self) -> bool:
+        """Parada de emergência: mouse no canto superior esquerdo (0, 0)."""
+        try:
+            x, y = self._driver.get_position()
+            return x == 0 and y == 0
+        except Exception:
+            return False
+
+    def _on_failsafe(self) -> None:
+        self._end_run()
+
+    def _check_failsafe(self) -> None:
+        if self._running and self._failsafe_hit():
+            self._on_failsafe()
+
+    def _sleep(self, seconds: float) -> None:
+        """time.sleep que acorda no Stop ou na parada de emergência.
+
+        Usa time.sleep em fatias (e não Event.wait) porque a espera de Event no
+        Windows tem resolução de ~15ms, o que limitaria o modo Turbo.
+        """
+        deadline = time.monotonic() + seconds
+        while self._running:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            time.sleep(min(self._SLEEP_SLICE_S, remaining))
+            self._check_failsafe()
+
+
+class ClickLoop(_WorkerLoop):
     """Loop de automação de cliques em daemon thread (sem tkinter).
 
     Uso:
@@ -68,10 +150,7 @@ class ClickLoop:
     """
 
     def __init__(self, driver: WindowsDriver) -> None:
-        self._driver = driver
-        self._running = False
-        self._thread: threading.Thread | None = None
-        self._seq_index = 0
+        super().__init__(driver)
         self._cfg: dict = {}
 
         # Callbacks fornecidos pela UI — chamados a partir da thread do loop
@@ -131,21 +210,18 @@ class ClickLoop:
 
     def start(self) -> None:
         """Inicia o loop em daemon thread."""
-        self._running = True
-        self._seq_index = 0
-        self._thread = threading.Thread(target=self._loop, daemon=True)
-        self._thread.start()
+        self._launch(self._loop, self._cfg, self.on_stop)
 
     def stop(self) -> None:
         """Sinaliza o loop para parar na próxima iteração."""
-        self._running = False
+        self._halt()
 
-    @property
-    def is_running(self) -> bool:
-        return self._running
+    def _loop(self, cfg: dict, on_stop: Callable[[], None] | None) -> None:
+        self._run_clicks(cfg)
+        self._notify_stop(on_stop)
 
-    def _loop(self) -> None:
-        cfg = self._cfg
+    def _run_clicks(self, cfg: dict) -> None:
+        seq_index = 0
         limit: int | None = None
         if cfg["rep_mode"] == "count":
             limit = max(1, cfg["rep_count"])
@@ -153,21 +229,12 @@ class ClickLoop:
 
         while self._running:
             if limit is not None and count >= limit:
-                if self.on_stop:
-                    self.on_stop()
-                self._running = False
                 break
 
             # Failsafe: mover mouse para (0, 0) interrompe o loop
-            try:
-                fx, fy = self._driver.get_position()
-                if fx == 0 and fy == 0:
-                    if self.on_stop:
-                        self.on_stop()
-                    self._running = False
-                    break
-            except Exception:
-                pass
+            self._check_failsafe()
+            if not self._running:
+                break
 
             # Intervalo com humanização (variação aleatória de ±pct%)
             base_ms: int = cfg["interval_ms"]
@@ -196,10 +263,10 @@ class ClickLoop:
                     )
             else:
                 if cfg["pos_mode"] == "sequence" and cfg["seq_positions"]:
-                    pos = cfg["seq_positions"][self._seq_index % len(cfg["seq_positions"])]
+                    pos = cfg["seq_positions"][seq_index % len(cfg["seq_positions"])]
                     cx, cy = pos["x"], pos["y"]
                     extra_ms = float(pos.get("delay_ms", 0))
-                    self._seq_index += 1
+                    seq_index += 1
                 elif cfg["pos_mode"] == "fixed":
                     cx = cfg["pos_x"]
                     cy = cfg["pos_y"]
@@ -254,10 +321,10 @@ class ClickLoop:
             count += 1
             sleep_s = (actual_ms + extra_ms) / 1000
             if sleep_s > 0:
-                time.sleep(sleep_s)
+                self._sleep(sleep_s)
 
 
-class TypeLoop:
+class TypeLoop(_WorkerLoop):
     """Loop de digitação automática em daemon thread (sem tkinter).
 
     Uso:
@@ -268,9 +335,7 @@ class TypeLoop:
     """
 
     def __init__(self, driver: WindowsDriver) -> None:
-        self._driver = driver
-        self._running = False
-        self._thread: threading.Thread | None = None
+        super().__init__(driver)
         self._cfg: dict = {}
 
         # Callbacks fornecidos pela UI
@@ -306,29 +371,22 @@ class TypeLoop:
 
     def start(self) -> None:
         """Inicia o loop em daemon thread."""
-        self._running = True
-        self._thread = threading.Thread(target=self._loop, daemon=True)
-        self._thread.start()
+        self._launch(self._loop, self._cfg, self.on_stop)
 
     def stop(self) -> None:
         """Sinaliza o loop para parar na próxima iteração."""
-        self._running = False
+        self._halt()
 
-    @property
-    def is_running(self) -> bool:
-        return self._running
+    def _loop(self, cfg: dict, on_stop: Callable[[], None] | None) -> None:
+        self._run_typing(cfg)
+        self._notify_stop(on_stop)
 
-    def _loop(self) -> None:
-        cfg = self._cfg
+    def _run_typing(self, cfg: dict) -> None:
         delay = cfg["delay_s"]
 
         if self.on_status:
             self.on_status(f"⏳  Iniciando em {delay:.0f}s...")
-        # Sleep em pedaços de 100ms para responder rápido ao Stop, em vez de
-        # ficar travado o delay inteiro (até 30s+) ignorando cancelamento.
-        deadline = time.monotonic() + delay
-        while self._running and time.monotonic() < deadline:
-            time.sleep(min(0.1, deadline - time.monotonic()))
+        self._sleep(delay)
 
         if not self._running:
             return
@@ -349,9 +407,9 @@ class TypeLoop:
 
         while self._running:
             if max_reps is not None and count >= max_reps:
-                if self.on_stop:
-                    self.on_stop()
-                self._running = False
+                break
+            self._check_failsafe()
+            if not self._running:
                 break
             if self.on_status:
                 if max_reps is not None:
@@ -366,20 +424,14 @@ class TypeLoop:
                         if not self._running:
                             break
                         self._driver.perform_type(kind, value)
-                        time.sleep(_rand_interval())
+                        self._sleep(_rand_interval())
                 if self._running and cfg.get("press_enter"):
                     self._driver.perform_type("key", "enter")
             except pyautogui.FailSafeException:
-                if self.on_stop:
-                    self.on_stop()
-                self._running = False
                 break
             except Exception as exc:
                 if self.on_status:
                     self.on_status(f"Erro: {exc}")
-                if self.on_stop:
-                    self.on_stop()
-                self._running = False
                 break
             count += 1
 
@@ -397,7 +449,7 @@ class TypeLoop:
                     self._paste_chunk("".join(buf))
                     buf.clear()
                 self._driver.perform_type("key", value)
-                time.sleep(get_interval())
+                self._sleep(get_interval())
         if buf and self._running:
             self._paste_chunk("".join(buf))
 
@@ -414,9 +466,11 @@ class TypeLoop:
             return
         # Delays alinhados com paste_text (driver.py). 80ms pre e 80ms pos
         # cobrem Discord/WhatsApp/Roblox em loops longos sem cortar.
-        time.sleep(0.08)
+        self._sleep(0.08)
+        if not self._running:
+            return
         pyautogui.hotkey("ctrl", "v")
-        time.sleep(0.08)
+        self._sleep(0.08)
 
 
 class MacroContext:
@@ -444,9 +498,12 @@ class MacroContext:
         self.branch_stack: list[str] = []
         # call_macro: caminhos absolutos dos macros em execução (detecta ciclo)
         self.call_stack: set[str] = set()
+        # Teclas e botões segurados por key_down/mouse_down, para soltar no Stop
+        self.held_keys: set[str] = set()
+        self.held_buttons: set[str] = set()
 
 
-class SequentialRunner:
+class SequentialRunner(_WorkerLoop):
     """Executa uma lista de MacroSteps em sequência em daemon thread."""
 
     # Cap pra evitar crescimento ilimitado se um macro chama muitos sub-macros
@@ -454,9 +511,7 @@ class SequentialRunner:
     _MACRO_CACHE_MAX = 32
 
     def __init__(self, driver: WindowsDriver) -> None:
-        self._driver  = driver
-        self._running = False
-        self._thread: threading.Thread | None = None
+        super().__init__(driver)
         self._step_event: threading.Event | None = None
         self._on_variable_change: Callable[[str, object], None] | None = None
         # Pausa cooperativa — checada entre steps
@@ -481,24 +536,18 @@ class SequentialRunner:
         stop_conditions: list | None = None,
         on_stop_condition: Callable[[str], None] | None = None,
     ) -> None:
-        self._running = True
         # Reset estado de pausa: se uma execução anterior foi interrompida
         # com _paused=True (ex: app fechado durante pause), sem isso a nova
         # execução entraria em wait infinito no primeiro check de pause.
         self._paused = False
         self._step_event = step_event
         self._on_variable_change = on_variable_change
-        self._thread = threading.Thread(
-            target=self._run,
-            args=(steps, repeat_count, loop_delay_ms, on_step, on_stop,
-                  target_hwnd, speed, step_event,
-                  stop_conditions or [], on_stop_condition),
-            daemon=True,
-        )
-        self._thread.start()
+        self._launch(self._run, steps, repeat_count, loop_delay_ms, on_step, on_stop,
+                     target_hwnd, speed, step_event,
+                     stop_conditions or [], on_stop_condition)
 
     def stop(self) -> None:
-        self._running = False
+        self._halt()
         self.resume()  # garante que sai do wait se estava pausado
         if self._step_event is not None:
             self._step_event.set()  # desbloqueia se pausado em debug mode
@@ -511,9 +560,11 @@ class SequentialRunner:
             self._paused = False
             self._pause_cond.notify_all()
 
-    @property
-    def is_running(self) -> bool:
-        return self._running
+    def _on_failsafe(self) -> None:
+        self._end_run()
+        report = getattr(self._local, "on_stop_condition", None)
+        if report and self._cancel is self._local.cancel:
+            report("parada de emergência (mouse no canto da tela)")
 
     @property
     def is_paused(self) -> bool:
@@ -535,26 +586,43 @@ class SequentialRunner:
         loops = 0
         spd = max(0.1, speed)
         ctx = MacroContext()
+        self._local.on_stop_condition = on_stop_condition
         # Mínimo de 1ms entre loops — sem isso, macros muito rápidos em jogos
         # (Roblox em particular) saturam o input queue e travam a janela.
         # Defesa em profundidade: a UI também aplica esse mínimo no spinbox.
         effective_loop_delay = max(1, loop_delay_ms)
-        while self._running:
-            if repeat_count is not None and loops >= repeat_count:
-                break
-            # Reset branch stack a cada iteração: garante consistência se o macro
-            # tem if mal-balanceado, não deixa estado vazar entre loops
-            ctx.branch_stack = []
-            self._run_steps(steps, ctx, target_hwnd, spd,
-                            step_event=step_event, on_step=on_step,
-                            stop_conditions=stop_conditions or [],
-                            on_stop_condition=on_stop_condition)
-            if self._running:
-                time.sleep(effective_loop_delay / spd / 1000)
-            loops += 1
-        self._running = False
-        if on_stop:
-            on_stop()
+        try:
+            while self._running:
+                if repeat_count is not None and loops >= repeat_count:
+                    break
+                # Reset branch stack a cada iteração: garante consistência se o macro
+                # tem if mal-balanceado, não deixa estado vazar entre loops
+                ctx.branch_stack = []
+                self._run_steps(steps, ctx, target_hwnd, spd,
+                                step_event=step_event, on_step=on_step,
+                                stop_conditions=stop_conditions or [],
+                                on_stop_condition=on_stop_condition)
+                if self._running:
+                    self._sleep(effective_loop_delay / spd / 1000)
+                loops += 1
+        finally:
+            # Interrompido no meio: não deixa tecla ou botão preso no Windows
+            if not self._running:
+                self._release_held(ctx)
+            self._end_run()
+            self._notify_stop(on_stop)
+
+    def _release_held(self, ctx: MacroContext) -> None:
+        for key in ctx.held_keys:
+            try:
+                self._driver.perform_key_up(key)
+            except Exception:
+                pass
+        for button in ctx.held_buttons:
+            try:
+                self._driver.perform_mouse_up(button=button)
+            except Exception:
+                pass
 
     def _run_steps(
         self,
@@ -578,6 +646,10 @@ class SequentialRunner:
                 if not self._running:
                     break
 
+            self._check_failsafe()
+            if not self._running:
+                break
+
             # Stop conditions são checadas ANTES de cada step
             if stop_conditions:
                 triggered = self._check_stop_conditions(stop_conditions, ctx)
@@ -585,7 +657,7 @@ class SequentialRunner:
                     if on_stop_condition:
                         try: on_stop_condition(triggered)
                         except Exception: pass
-                    self._running = False
+                    self._end_run()
                     break
 
             step = steps[i]
@@ -602,13 +674,13 @@ class SequentialRunner:
                         import random
                         wait_ms = random.randint(max(0, step.delay_ms_min or 0),
                                                   step.delay_ms_max)
-                    time.sleep(wait_ms / spd / 1000)
+                    self._sleep(wait_ms / spd / 1000)
                 skip = 0
             else:
                 # Pré-delay só se NÃO estamos pulando (se/else/endif sempre processam)
                 is_skipping = any(s in ("skip", "skip_nested") for s in ctx.branch_stack)
                 if step.delay_ms > 0 and not is_skipping and step.action not in ("if", "else", "endif"):
-                    time.sleep(step.delay_ms / spd / 1000)
+                    self._sleep(step.delay_ms / spd / 1000)
                 if not self._running:
                     break
                 skip = self._execute_step(step, ctx, target_hwnd, spd)
@@ -621,6 +693,17 @@ class SequentialRunner:
                 if not self._running:
                     break
             i += 1 + skip
+
+    def _wait_for_image(self, step) -> tuple[int, int, int, int] | None:
+        """Procura a imagem até image_timeout_ms, respondendo ao Stop na hora."""
+        deadline = time.monotonic() + max(0, step.image_timeout_ms) / 1000
+        while self._running:
+            found = self._driver.find_image_on_screen(
+                step.image_data, threshold=step.image_threshold)
+            if found or time.monotonic() >= deadline:
+                return found
+            self._sleep(0.1)
+        return None
 
     def _resolve_var_value(self, value: str, ctx: MacroContext) -> str:
         """Substitui {nome} pelos valores das variáveis. Retorna a string final."""
@@ -791,9 +874,19 @@ class SequentialRunner:
             if x is not None and y is not None:
                 self._driver.perform_move(x, y)
         elif action == "mouse_down":
+            ctx.held_buttons.add(step.button or "left")
             self._driver.perform_mouse_down(x=x, y=y, button=step.button or "left")
         elif action == "mouse_up":
             self._driver.perform_mouse_up(button=step.button or "left")
+            ctx.held_buttons.discard(step.button or "left")
+        elif action == "key_down":
+            if step.key:
+                ctx.held_keys.add(step.key)
+                self._driver.perform_key_down(step.key)
+        elif action == "key_up":
+            if step.key:
+                self._driver.perform_key_up(step.key)
+                ctx.held_keys.discard(step.key)
         elif action == "type":
             if step.text:
                 resolved = self._resolve_var_value(step.text, ctx)
@@ -862,7 +955,7 @@ class SequentialRunner:
                         break
                     # 200ms = ~5 OpenCV matches/s, suficiente pra UX e metade
                     # do custo de CPU vs polling 100ms anterior
-                    time.sleep(0.2)
+                    self._sleep(0.2)
         elif action == "wait_pixel":
             # Polling rápido de UM pixel via GDI (~0.1ms/chamada). A 200Hz
             # (5ms entre samples) a janela de reação é <10ms — suficiente
@@ -889,7 +982,7 @@ class SequentialRunner:
                     try:
                         r, g, b = self._driver.get_pixel_color(x, y)
                     except Exception:
-                        time.sleep(0.005)
+                        self._sleep(0.005)
                         continue
                     is_match = (abs(r - tr) <= tol
                                 and abs(g - tg) <= tol
@@ -897,7 +990,7 @@ class SequentialRunner:
                     if is_match == want_match:
                         matched = True
                         break
-                    time.sleep(0.005)  # 5ms = 200Hz polling
+                    self._sleep(0.005)  # 5ms = 200Hz polling
                 if not matched:
                     # Timeout sem match — pula N steps (igual image_click/wait_image)
                     return step.image_skip_steps
@@ -940,11 +1033,9 @@ class SequentialRunner:
             if step.image_data:
                 # Usa o helper centralizado do driver — diagnostica opencv ausente
                 # com erro claro em vez de silenciosamente "não achar" a imagem
-                found_box = self._driver.find_image_on_screen(
-                    step.image_data,
-                    threshold=step.image_threshold,
-                    timeout_ms=step.image_timeout_ms,
-                )
+                found_box = self._wait_for_image(step)
+                if not self._running:
+                    return 0
                 if found_box:
                     left, top, w, h = found_box
                     cx = left + w // 2
@@ -1026,7 +1117,7 @@ class SequentialRunner:
                         windows = []
                     if any(target in title.lower() for _, title in windows):
                         break
-                    time.sleep(0.3)
+                    self._sleep(0.3)
         elif action == "http_request":
             self._do_http_request(step, ctx)
         elif action == "fishing_pd_track":
@@ -1265,7 +1356,7 @@ class SequentialRunner:
                     else:
                         img = np.array(ImageGrab.grab(bbox=region))
                 except Exception:
-                    time.sleep(0.05)
+                    self._sleep(0.05)
                     continue
 
                 # 2. Cor guia → coluna central do medidor
@@ -1281,18 +1372,18 @@ class SequentialRunner:
                 # 4. Player (white) — exige min_pixels contiguos pra filtrar ruido
                 pmask = _color_mask(col, player)
                 if not np.any(pmask):
-                    time.sleep(0.01)
+                    self._sleep(0.01)
                     continue
                 pys = np.where(pmask)[0]
                 if len(pys) < min_pixels:
-                    time.sleep(0.01)
+                    self._sleep(0.01)
                     continue
                 player_y = int(np.mean(pys))
 
                 # 5. Target (dark) — pega o maior grupo contíguo (>=min_pixels)
                 tmask = _color_mask(col, target)
                 if not np.any(tmask):
-                    time.sleep(0.01)
+                    self._sleep(0.01)
                     continue
                 tys = np.where(tmask)[0]
                 gap_tol = max(5, int((pys[-1] - pys[0] + 1) * 2))
@@ -1306,7 +1397,7 @@ class SequentialRunner:
                 groups.append(current)
                 biggest = max(groups, key=len)
                 if len(biggest) < min_pixels:
-                    time.sleep(0.01)
+                    self._sleep(0.01)
                     continue
                 target_y = (biggest[0] + biggest[-1]) // 2
 
@@ -1368,7 +1459,7 @@ class SequentialRunner:
                     elapsed = time.monotonic() - now
                     sleep_t = frame_interval - elapsed
                     if sleep_t > 0:
-                        time.sleep(sleep_t)
+                        self._sleep(sleep_t)
         finally:
             # Sempre solta mouse ao sair (sucesso, timeout, ou exception)
             if is_holding:

@@ -8,7 +8,7 @@ configurados.
 Requisitos do host (AutoClickPro):
   Attrs:   _scheduler, tab_scheduler
   Métodos: _make_scrollable, _section, _btn, _set_status,
-           _load_slot, _start_macro, _apply_script, _apply_ui_profile
+           _start_macro
 """
 from __future__ import annotations
 
@@ -16,7 +16,8 @@ import os
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from core.paths import SCHEDULER_PATH
+from core.macro_schema import load_script
+from core.paths import PROFILES_DIR, SCHEDULER_PATH
 from core.scheduler import ScheduleRule
 from ui.theme import T
 from ui.scheduler_dialog import ScheduleRuleDialog
@@ -188,39 +189,26 @@ class SchedulerMixin:
             self._fire_schedule(rule)
 
     def _fire_schedule(self, rule: ScheduleRule) -> None:
-        """Carrega o macro do rule.macro_kind/target e inicia execução.
+        """Executa o macro de rule.macro_kind/target sem mexer no macro aberto.
 
         Chamado pelo worker via app.after — já está na main thread.
         """
-        try:
-            if rule.macro_kind == "slot":
-                try:
-                    slot = int(rule.macro_target)
-                except (TypeError, ValueError):
-                    self._set_status(f"⏰  Agendamento '{rule.name}': slot inválido.")
-                    return
-                self._load_slot(slot)
-            else:
-                # file
-                path = rule.macro_target
-                if not path or not os.path.exists(path):
-                    self._set_status(f"⏰  Agendamento '{rule.name}': arquivo não encontrado.")
-                    return
-                import json as _json
-                from core.macro_schema import script_from_dict, ui_from_dict
-                with open(path, encoding="utf-8") as f:
-                    data = _json.load(f)
-                self._apply_script(script_from_dict(data))
-                self._apply_ui_profile(ui_from_dict(data))
-        except Exception as exc:
-            self._set_status(f"⏰  Erro carregando '{rule.name}': {exc}")
-            return
-
-        # Se já tem macro rodando, pula (evita conflito)
         if getattr(self, "_macro_running", False):
             self._set_status(f"⏰  '{rule.name}' pulado — outro macro está rodando.")
+            self._refresh_sched_tree()
             return
-        self._start_macro()
-        self._set_status(f"⏰  Agendamento '{rule.name}' disparado.")
+        if rule.macro_kind == "slot":
+            path = os.path.join(PROFILES_DIR, f"slot{rule.macro_target}.json")
+        else:
+            path = rule.macro_target
+        try:
+            script = load_script(path)
+        except (OSError, TypeError, ValueError, AttributeError) as exc:
+            self._set_status(f"⏰  Erro carregando '{rule.name}': {exc}")
+            self._refresh_sched_tree()
+            return
+        self._start_macro(script)
+        if self._macro_running:
+            self._set_status(f"⏰  Agendamento '{rule.name}' disparado.")
         # Atualiza tree caso once tenha desativado a regra
         self._refresh_sched_tree()

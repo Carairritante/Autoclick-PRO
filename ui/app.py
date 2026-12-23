@@ -167,6 +167,8 @@ class AutoClickPro(
         self._refresh_sched_tree()
         self._scheduler.start()
         self._restore_window_geometry()
+        self._restore_session()
+        self.after(self._AUTOSAVE_MS, self._autosave_session)
 
         self.lift()
         self.attributes("-topmost", True)
@@ -1096,6 +1098,7 @@ class AutoClickPro(
     def _quit_app(self) -> None:
         self._save_window_geometry()
         self.stop_all()
+        self._save_session()
         try:
             self._hotstrings.stop()
         except Exception:

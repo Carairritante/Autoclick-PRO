@@ -12,7 +12,7 @@ Automatizador "faz tudo" pra Windows. Clica, digita, espera, decide, encadeia a�
 - **⌨ AutoKeyboard** — digita texto repetidamente. Aceita Unicode (acentos, emoji), tokens (`{ENTER}`, `{F1}`), modo paste (Ctrl+V), intervalo aleatório.
 - **🤖 Macro Editor** — sequência visual de ações. 22+ tipos de step:
   - Interação: `click`, `double_click`, `right_click`, `drag`, `move`, `scroll`
-  - Teclado: `key_press`, `type`
+  - Teclado: `key_press`, `key_down`, `key_up`, `type`
   - Tempo: `wait`, `wait_window`
   - Visão: `pixel_check`, `image_click`, `wait_image`, `wait_pixel`, `click_text (OCR)`, `ocr_read`
   - Lógica: `if / else / endif`, `set_var`, `call_macro`
@@ -23,7 +23,7 @@ Automatizador "faz tudo" pra Windows. Clica, digita, espera, decide, encadeia a�
 - **📡 Monitoramento via Celular** — alertas e controle remoto via [ntfy.sh](https://ntfy.sh). Pareie via QR code e controle o PC do celular.
 - **🎯 Stop Conditions** — para automaticamente se uma imagem aparece / pixel bate cor / variável atinge valor.
 - **📚 Galeria de Exemplos** — templates prontos para jogos, trabalho, integrações e hotstrings.
-- **💾 3 slots de perfis** + export/import JSON.
+- **💾 3 slots de perfis** + export/import JSON. O que está na tela é salvo sozinho e volta ao reabrir o app.
 - **🌗 Tema escuro/claro**, tray icon, fullscreen, hotkeys globais.
 
 ---
@@ -150,6 +150,13 @@ pip install -r requirements.txt
 python AutoClickPro.py
 ```
 
+Rodar os testes (não mexem no mouse nem nos seus perfis):
+
+```bash
+pip install pytest
+python -m pytest tests
+```
+
 Gerar pacote distribuível (.exe via Nuitka):
 
 ```bash
@@ -168,6 +175,7 @@ Estrutura:
 
 | Versão | Destaques |
 |--------|-----------|
+| **v2.7** | Correções: loops duplicados ao parar/iniciar rápido, parada no canto da tela em macros, vários monitores, sessão salva sozinha, repetições no perfil, gravador com arraste/duplo clique/teclas seguradas, `/resume` |
 | **v2.2** | Mutex de instância única (Local namespace), refactor `core/ai_client.py` _(removida na v2.6)_ |
 | **v2.1** | Step `http_request`, step `wait_pixel`, 9 comandos ntfy novos, agendador, templates de jogos (GPO, Naramo) e integrações (Discord, Telegram), correções de estabilidade |
 | **v2.0** | Refactor modular core/ui, drag, wait_window, wait_image, call_macro, if/else, OCR click_text, stop conditions, gravador melhorado, monitoramento ntfy v2, agendador |

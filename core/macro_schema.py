@@ -9,6 +9,7 @@ Retrocompatibilidade: script_from_dict e ui_from_dict aceitam ambos os formatos.
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field, asdict
 from typing import Any
 
@@ -17,7 +18,7 @@ from typing import Any
 class MacroStep:
     """Representa um passo de ação em um macro sequencial.
 
-    action: 'click' | 'double_click' | 'right_click' | 'move'
+    action: 'click' | 'double_click' | 'right_click' | 'move' | 'key_down' | 'key_up'
             'type' | 'wait' | 'scroll' | 'key_press' | 'pixel_check' | 'image_click'
     delay_ms: espera ANTES de executar o step (exceto em 'wait', onde É o tempo de espera)
     rel_x/rel_y: coordenadas relativas à janela-alvo (0.0–1.0); None = usar x/y absolutos
@@ -165,6 +166,9 @@ class MacroScript:
     type_enter: bool = False
     type_interval_max: str = ""
     macro_speed: str = "1"
+    macro_rep_mode: str = "infinite"
+    macro_rep_count: str = "1"
+    macro_loop_delay: str = "1"
     macro_steps: list = field(default_factory=list)  # list of MacroStep dicts
     stop_conditions: list = field(default_factory=list)  # list of StopCondition dicts
     macro_notify_done: bool = False   # mostra notificação tray ao terminar
@@ -232,6 +236,12 @@ def script_from_dict(d: dict[str, Any]) -> MacroScript:
     return MacroScript(**kwargs)
 
 
+def load_script(path: str) -> MacroScript:
+    """Lê o macro de um perfil salvo (slot ou arquivo) sem alterar a UI."""
+    with open(path, encoding="utf-8") as f:
+        return script_from_dict(json.load(f))
+
+
 def ui_from_dict(d: dict[str, Any]) -> UIProfile:
     """Constrói UIProfile a partir de dict v1 (flat) ou v2 (com sub-chave 'ui').
 
@@ -243,6 +253,22 @@ def ui_from_dict(d: dict[str, Any]) -> UIProfile:
     kwargs: dict[str, Any] = {k: v for k, v in source.items() if k in known}
     kwargs["version"] = 2
     return UIProfile(**kwargs)
+
+
+def rep_settings(script: MacroScript) -> tuple[int | None, int, float]:
+    """(repetições ou None = infinito, delay entre loops em ms, velocidade)."""
+    def number(value, kind, default):
+        try:
+            return kind(value or default)
+        except (TypeError, ValueError):
+            return default
+
+    count = None
+    if script.macro_rep_mode == "count":
+        count = max(1, number(script.macro_rep_count, int, 1))
+    # Min 1ms: delay 0 satura input queue e trava Roblox e outros jogos
+    delay = max(1, number(script.macro_loop_delay, int, 1))
+    return count, delay, number(script.macro_speed, float, 1.0)
 
 
 def profile_to_dict(script: MacroScript, ui: UIProfile) -> dict[str, Any]:

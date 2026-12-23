@@ -25,6 +25,7 @@ from core.macro_schema import (
     UIProfile,
     macrostep_from_dict,
     macrostep_to_dict,
+    rep_settings,
     stop_cond_from_dict,
     stop_cond_to_dict,
 )
@@ -322,6 +323,9 @@ class MacroMixin:
             type_enter=self.var_type_enter.get(),
             type_interval_max=self.var_type_interval_max.get(),
             macro_speed=self.var_macro_speed.get(),
+            macro_rep_mode=self.var_macro_rep_mode.get(),
+            macro_rep_count=self.var_macro_rep_count.get(),
+            macro_loop_delay=self.var_macro_loop_delay.get(),
             macro_steps=[macrostep_to_dict(s) for s in self._macro_steps],
             stop_conditions=[stop_cond_to_dict(sc) for sc in self._stop_conditions],
             macro_notify_done=self.var_macro_notify_done.get(),
@@ -373,6 +377,9 @@ class MacroMixin:
         self.var_type_enter.set(bool(getattr(script, "type_enter", False)))
         self.var_type_interval_max.set(getattr(script, "type_interval_max", ""))
         self.var_macro_speed.set(getattr(script, "macro_speed", "1"))
+        s(self.var_macro_rep_mode,   script.macro_rep_mode)
+        s(self.var_macro_rep_count,  script.macro_rep_count)
+        s(self.var_macro_loop_delay, script.macro_loop_delay)
         self.var_macro_notify_done.set(bool(getattr(script, "macro_notify_done", False)))
 
         # Restaurar seq_positions no treeview
@@ -457,8 +464,21 @@ class MacroMixin:
         else:
             self._start_macro()
 
-    def _start_macro(self) -> None:
-        if not self._macro_steps:
+    def _start_macro(self, script: MacroScript | None = None) -> None:
+        """Executa o macro do editor ou, se `script` vier, um perfil salvo.
+
+        O perfil salvo (agendador, celular) roda sem substituir o que está aberto.
+        """
+        external = script is not None
+        if external:
+            steps = [macrostep_from_dict(d) for d in script.macro_steps]
+            stop_conditions = [stop_cond_from_dict(d) for d in script.stop_conditions]
+        else:
+            script = self._collect_script()
+            # deepcopy: editar durante a execução não afeta o runner
+            steps = copy.deepcopy(self._macro_steps)
+            stop_conditions = copy.deepcopy(self._stop_conditions)
+        if not steps:
             self._set_status("⚠  Nenhum step no macro.")
             return
         if self._click_running:
@@ -466,24 +486,11 @@ class MacroMixin:
         if self._type_running:
             self._stop_typing()
 
-        repeat_count: int | None = None
-        if self.var_macro_rep_mode.get() == "count":
-            try:
-                repeat_count = max(1, int(self.var_macro_rep_count.get() or 1))
-            except ValueError:
-                repeat_count = 1
-        try:
-            # Min 1ms: delay 0 satura input queue e trava Roblox e outros jogos
-            loop_delay = max(1, int(self.var_macro_loop_delay.get() or 1))
-        except ValueError:
-            loop_delay = 1
+        repeat_count, loop_delay, speed = rep_settings(script)
+        self._macro_notify_run = bool(script.macro_notify_done)
 
-        try:
-            speed = float(self.var_macro_speed.get())
-        except (ValueError, AttributeError):
-            speed = 1.0
-
-        if self.var_macro_debug.get():
+        # Step-by-step só faz sentido com o macro visível no editor
+        if self.var_macro_debug.get() and not external:
             import threading
             self._debug_event = threading.Event()
         else:
@@ -496,13 +503,11 @@ class MacroMixin:
 
         runner = self._macro_runner.get_sequential_runner()
         runner.start(
-            # deepcopy: se o usuário editar steps ou stop conds durante a execução
-            # (raro mas possível), o runner não vê estado parcial — trabalha
-            # numa snapshot do momento do start.
-            steps=copy.deepcopy(self._macro_steps),
+            steps=steps,
             repeat_count=repeat_count,
             loop_delay_ms=loop_delay,
-            on_step=lambda i: self.after(0, lambda idx=i: self._on_macro_step(idx)),
+            on_step=None if external else (
+                lambda i: self.after(0, lambda idx=i: self._on_macro_step(idx))),
             on_stop=lambda: self.after(0, self._stop_macro),
             target_hwnd=self._target_hwnd if self.var_target_window.get() else 0,
             speed=speed,
@@ -510,7 +515,7 @@ class MacroMixin:
             on_variable_change=lambda n, v: self.after(
                 0, lambda name=n, val=v: self._on_variable_change(name, val)
             ),
-            stop_conditions=copy.deepcopy(self._stop_conditions),
+            stop_conditions=stop_conditions,
             on_stop_condition=lambda label: self.after(
                 0, lambda l=label: self._on_macro_stop_condition(l)
             ),
@@ -524,7 +529,7 @@ class MacroMixin:
         self._set_status("▶  macro executando...")
         try:
             from ui.widgets import show_toast
-            show_toast(self, f"Macro iniciado ({len(self._macro_steps)} steps)",
+            show_toast(self, f"Macro iniciado ({len(steps)} steps)",
                        level="success")
         except Exception:
             pass
@@ -543,8 +548,8 @@ class MacroMixin:
         except Exception: pass
 
     def _notify_macro_done(self, msg: str = "Macro finalizado.") -> None:
-        """Mostra notificação na bandeja se o usuário marcou o checkbox."""
-        if not self.var_macro_notify_done.get():
+        """Mostra notificação na bandeja se o macro em execução pede."""
+        if not getattr(self, "_macro_notify_run", False):
             return
         if not self._tray:
             return
@@ -977,9 +982,9 @@ class MacroMixin:
     # ─────────────────────────────────────────────────────────────
     # MACRO — gravador
     # ─────────────────────────────────────────────────────────────
-    def _macro_toggle_recording(self) -> None:
+    def _macro_toggle_recording(self, via_hotkey: bool = False) -> None:
         if self._recorder_running:
-            self._macro_stop_recording()
+            self._macro_stop_recording(via_button=not via_hotkey)
         else:
             self._macro_start_recording()
 
@@ -1011,10 +1016,12 @@ class MacroMixin:
         if self._hs_was_running_pre_rec:
             self._hotstrings.stop()
 
-        stop_hotkey = self.var_hk_stop.get()
+        # Nenhum atalho do app entra no macro: ao executar, ele acionaria a si mesmo
         ok = self._recorder.start(
             capture_keyboard=self.var_capture_keyboard.get(),
-            stop_key=stop_hotkey,
+            ignore_keys=[v.get() for v in (
+                self.var_hk_clk, self.var_hk_key, self.var_hk_macro,
+                self.var_hk_rec, self.var_hk_stop, self.var_hk_pause)],
         )
         if not ok:
             self._set_status("⚠  Falha ao iniciar gravação.")
@@ -1028,8 +1035,10 @@ class MacroMixin:
         self._set_pill(self._pill_rec, True, T["red"])
         self._set_status(f"⏺  gravando... (pressione {self.var_hk_rec.get().upper()} ou clique para parar)")
 
-    def _macro_stop_recording(self) -> None:
+    def _macro_stop_recording(self, via_button: bool = False) -> None:
         steps = self._recorder.stop()
+        if via_button and steps and self._is_click_on(self.rec_btn, steps[-1]):
+            steps.pop()   # o clique em "Parar Gravação" não faz parte do macro
         self._recorder_running = False
         # Retoma hotstrings se foram pausadas pelo recording
         if getattr(self, "_hs_was_running_pre_rec", False):
@@ -1047,8 +1056,21 @@ class MacroMixin:
                         if step.x is not None and step.y is not None and w > 0 and h > 0:
                             step.rel_x = round((step.x - left) / w, 4)
                             step.rel_y = round((step.y - top)  / h, 4)
+                        if step.x2 is not None and step.y2 is not None and w > 0 and h > 0:
+                            step.rel_x2 = round((step.x2 - left) / w, 4)
+                            step.rel_y2 = round((step.y2 - top)  / h, 4)
+            self._macro_push_undo()
             self._macro_steps.extend(steps)
             self._macro_refresh_tree()
             self._set_status(f"✅  Gravação concluída: {len(steps)} step(s) adicionados.")
         else:
             self._set_status("⚠  Nenhum evento gravado.")
+
+    @staticmethod
+    def _is_click_on(widget: tk.Widget, step) -> bool:
+        """True se o step é um clique dentro da área do widget na tela."""
+        if step.action != "click" or step.x is None or step.y is None:
+            return False
+        left, top = widget.winfo_rootx(), widget.winfo_rooty()
+        return (left <= step.x < left + widget.winfo_width()
+                and top <= step.y < top + widget.winfo_height())

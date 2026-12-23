@@ -6,16 +6,18 @@ Requisitos do host (AutoClickPro):
            _macro_running, tab_monitor, var_ntfy_active, var_slot_names
   Métodos: _make_scrollable, _section, _btn, _set_status,
            _stop_clicking, _stop_typing, _stop_macro, _start_macro,
-           _toggle_pause, _load_slot
+           _toggle_pause, _start_macro
 """
 from __future__ import annotations
 
 import collections
+import os
 import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from core.paths import NTFY_CONFIG_PATH
+from core.macro_schema import MacroScript, load_script
+from core.paths import NTFY_CONFIG_PATH, PROFILES_DIR
 from ui.monitor_dialog import MonitorDialog
 from ui.theme import T
 from ui.widgets import make_button
@@ -370,11 +372,13 @@ class MonitorMixin:
                 reply = "⏹ Parado: " + ", ".join(stopped) if stopped else "⏹ Nada estava rodando"
                 self._ntfy.publish(reply, priority=2)
             elif cmd in ("pause", "resume"):
-                self._toggle_pause()
                 if not self._macro_running:
                     self._ntfy.publish("ℹ Nenhum macro rodando pra pausar", priority=2)
                 else:
-                    paused = self._macro_runner.get_sequential_runner().is_paused
+                    paused = cmd == "pause"
+                    # Só alterna se o estado atual for diferente do pedido
+                    if self._macro_runner.get_sequential_runner().is_paused != paused:
+                        self._toggle_pause()
                     self._ntfy.publish(f"⏸ Macro {'pausado' if paused else 'retomado'}",
                                        priority=2)
             elif cmd == "run":
@@ -507,14 +511,18 @@ class MonitorMixin:
             return
         if self._macro_running:
             self._stop_macro()
-        self._load_slot(slot_idx)
-        self._start_macro()
+        # Roda direto do slot, sem substituir o macro aberto no editor
+        try:
+            script = load_script(os.path.join(PROFILES_DIR, f"slot{slot_idx}.json"))
+        except (OSError, TypeError, ValueError, AttributeError):
+            script = MacroScript()
+        self._start_macro(script)
         name = self.var_slot_names[slot_idx - 1].get() or f"Slot {slot_idx}"
         if self._macro_running:
             self._ntfy.publish(f"▶ Iniciei: {name}", priority=2)
         else:
             self._ntfy.publish(
-                f"⚠ Carreguei '{name}' mas não consegui iniciar (slot vazio?)",
+                f"⚠ Não consegui iniciar '{name}' (slot vazio?)",
                 priority=3)
 
     # ── Helpers de comandos de sistema do ntfy ───────────────────

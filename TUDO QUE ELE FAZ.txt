@@ -254,7 +254,10 @@ Cada slot guarda:
   - Todos os steps do macro
   - Stop conditions
   - Velocidade, debug, notificacao
-  - Preferencias da interface (temas, hotkeys, som)
+  - Repeticoes do macro
+
+Hotkeys e som sao do app: carregar um perfil nao muda os seus.
+O que esta na tela tambem e salvo sozinho e volta ao reabrir.
 
 Quer trocar de tarefa? Carrega o slot e ja era.
 

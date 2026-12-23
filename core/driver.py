@@ -52,6 +52,10 @@ _MOUSEEVENTF_MIDDLEDOWN= 0x0020   # windll: botão do meio press
 _MOUSEEVENTF_MIDDLEUP  = 0x0040   # windll: botão do meio release
 _MOUSEEVENTF_WHEEL     = 0x0800   # windll: scroll vertical
 _MOUSEEVENTF_ABSOLUTE  = 0x8000   # windll: coords em espaço 0-65535
+_MOUSEEVENTF_VIRTUALDESK = 0x4000 # windll: 0-65535 cobre TODOS os monitores
+# Movimento absoluto considerando todos os monitores (ver _normalize_coords)
+_MOUSEEVENTF_MOVE_ABS  = (_MOUSEEVENTF_MOVE | _MOUSEEVENTF_ABSOLUTE
+                          | _MOUSEEVENTF_VIRTUALDESK)
 _WHEEL_DELTA           = 120      # unidade padrão de scroll do Windows
 
 # Mapeia botão → (flag_down, flag_up) para SendInput
@@ -139,6 +143,10 @@ for _c in 'abcdefghijklmnopqrstuvwxyz':
 for _d in '0123456789':
     _VK_MAP[_d] = ord(_d)
 
+# Modificadores esquerdos têm o mesmo scan code do genérico
+_LEFT_MODIFIERS = {"shiftleft": "shift", "ctrlleft": "ctrl",
+                   "altleft": "alt", "winleft": "win"}
+
 # ⚠ CRÍTICO em x64: sem argtypes, ctypes trunca o ponteiro LPINPUT a 32 bits
 # causando falha silenciosa intermitente do SendInput (cliques que não disparam).
 _user32 = ctypes.windll.user32
@@ -202,13 +210,21 @@ class WindowsDriver:
     def _normalize_coords(self, x: int, y: int) -> tuple[int, int]:
         """Converte coordenadas de tela para espaço normalizado 0-65535.
 
-        windll: user32.GetSystemMetrics — dimensões da tela primária
-        Necessário para MOUSEEVENTF_ABSOLUTE via SendInput.
+        windll: user32.GetSystemMetrics — área virtual (todos os monitores)
+        Necessário para MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK. A origem
+        pode ser negativa quando há monitor à esquerda ou acima do principal.
+        Mira o centro do pixel para o arredondamento do Windows não desviar 1px.
         """
-        user32 = ctypes.windll.user32
-        sm_cx = max(1, user32.GetSystemMetrics(0))
-        sm_cy = max(1, user32.GetSystemMetrics(1))
-        return (int(x) * 65535 // sm_cx, int(y) * 65535 // sm_cy)
+        metric = ctypes.windll.user32.GetSystemMetrics
+        left, top = metric(76), metric(77)      # SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN
+        width  = max(1, metric(78))             # SM_CXVIRTUALSCREEN
+        height = max(1, metric(79))             # SM_CYVIRTUALSCREEN
+
+        def norm(value: int, origin: int, size: int) -> int:
+            offset = min(max(int(value) - origin, 0), size - 1)
+            return (2 * offset + 1) * 65536 // (2 * size)
+
+        return norm(x, left, width), norm(y, top, height)
 
     def perform_click(
         self,
@@ -225,7 +241,7 @@ class WindowsDriver:
         """
         if x is not None and y is not None:
             nx, ny = self._normalize_coords(x, y)
-            self._send_mouse(_MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_MOVE, dx=nx, dy=ny)
+            self._send_mouse(_MOUSEEVENTF_MOVE_ABS, dx=nx, dy=ny)
         down, up = _BTN_SINPUT.get(button, _BTN_SINPUT["left"])
         n = burst * (2 if double else 1)
         for _ in range(n):
@@ -245,7 +261,7 @@ class WindowsDriver:
         """
         if x is not None and y is not None:
             nx, ny = self._normalize_coords(x, y)
-            self._send_mouse(_MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_MOVE, dx=nx, dy=ny)
+            self._send_mouse(_MOUSEEVENTF_MOVE_ABS, dx=nx, dy=ny)
         down, _ = _BTN_SINPUT.get(button, _BTN_SINPUT["left"])
         self._send_mouse(down)
 
@@ -276,7 +292,7 @@ class WindowsDriver:
         """
         if x is not None and y is not None:
             nx, ny = self._normalize_coords(x, y)
-            self._send_mouse(_MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_MOVE, dx=nx, dy=ny)
+            self._send_mouse(_MOUSEEVENTF_MOVE_ABS, dx=nx, dy=ny)
         if not smooth or dy == 0:
             self._send_mouse(_MOUSEEVENTF_WHEEL, data=int(dy * _WHEEL_DELTA))
             return
@@ -303,7 +319,7 @@ class WindowsDriver:
         """
         # 1. Move até origem
         nx, ny = self._normalize_coords(x1, y1)
-        self._send_mouse(_MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_MOVE, dx=nx, dy=ny)
+        self._send_mouse(_MOUSEEVENTF_MOVE_ABS, dx=nx, dy=ny)
         # 2. Pressiona botão
         down, up = _BTN_SINPUT.get(button, _BTN_SINPUT["left"])
         self._send_mouse(down)
@@ -317,7 +333,7 @@ class WindowsDriver:
                 cx = int(x1 + (x2 - x1) * t)
                 cy = int(y1 + (y2 - y1) * t)
                 nx, ny = self._normalize_coords(cx, cy)
-                self._send_mouse(_MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_MOVE, dx=nx, dy=ny)
+                self._send_mouse(_MOUSEEVENTF_MOVE_ABS, dx=nx, dy=ny)
                 time.sleep(step_ms)
         finally:
             # 4. Solta botão (sempre — mesmo em interrupção)
@@ -347,6 +363,32 @@ class WindowsDriver:
             pyautogui.press(value)  # fallback se scan code = 0 (tecla não mapeada no layout)
         elif not vk:
             pyautogui.press(value)  # fallback para teclas fora do _VK_MAP
+
+    def perform_key_down(self, key: str) -> None:
+        """Pressiona uma tecla sem soltar. Combine com perform_key_up."""
+        self._hold_key(key, down=True)
+
+    def perform_key_up(self, key: str) -> None:
+        """Solta uma tecla pressionada por perform_key_down."""
+        self._hold_key(key, down=False)
+
+    def _hold_key(self, key: str, down: bool) -> None:
+        name = key.lower()
+        vk = _VK_MAP.get(_LEFT_MODIFIERS.get(name, name))
+        scan = ctypes.windll.user32.MapVirtualKeyW(vk, 0) if vk else 0
+        if not scan:
+            (pyautogui.keyDown if down else pyautogui.keyUp)(name)
+            return
+        flags = _KEYEVENTF_SCANCODE
+        if vk in _EXTENDED_VKS:
+            flags |= _KEYEVENTF_EXTENDEDKEY
+        if not down:
+            flags |= _KEYEVENTF_KEYUP
+        inp = (_INPUT * 1)()
+        inp[0].type       = _INPUT_KEYBOARD
+        inp[0].ki.wScan   = scan
+        inp[0].ki.dwFlags = flags
+        ctypes.windll.user32.SendInput(1, inp, ctypes.sizeof(_INPUT))
 
     def _send_scancode(self, vk: int) -> bool:
         """Envia key press/release via SendInput com KEYEVENTF_SCANCODE.
