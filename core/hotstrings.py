@@ -17,8 +17,17 @@ from typing import Callable
 import keyboard
 
 
+# Scan codes em vez de nomes: o Windows em português traduz nomes como "right shift"
+_SHIFT_SCANS   = {42, 54}
+_NEUTRAL_SCANS = _SHIFT_SCANS | {58, 541}   # Caps Lock e AltGr só mudam o caractere
+_COMBO_SCANS   = {29, 56, 91, 92}           # Ctrl, Alt e Win: o que vier é atalho
+
+
 class HotstringManager:
     BUFFER_SIZE = 64
+    # Sem notícia da tecla por esse tempo, supõe que o aviso de soltura se perdeu
+    # (acontece ao bloquear a tela com Win+L)
+    _COMBO_TIMEOUT_S = 2.0
 
     def __init__(self, driver) -> None:
         self._driver = driver
@@ -31,6 +40,7 @@ class HotstringManager:
         self._hotstrings: list[dict] = []   # [{"trigger":":em:","expand":"...","enabled":True}]
         self._listening = False
         self._hook = None
+        self._combo_held: dict[int, float] = {}   # Ctrl/Alt/Win apertados → instante
         # fast_mode: pula restauracao do clipboard apos paste (~3x mais rapido)
         # mas o usuario perde o que estava no clipboard antes da expansion.
         self.fast_mode = False
@@ -43,9 +53,11 @@ class HotstringManager:
             return
         try:
             with open(path, encoding="utf-8") as f:
-                self._hotstrings = json.load(f)
-        except (json.JSONDecodeError, OSError):
-            self._hotstrings = []
+                data = json.load(f)
+        except (ValueError, OSError):
+            data = []
+        self._hotstrings = ([h for h in data if isinstance(h, dict)]
+                            if isinstance(data, list) else [])
 
     def save(self, path: str) -> None:
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -70,7 +82,8 @@ class HotstringManager:
             return
         self._listening = True
         self._buffer.clear()
-        self._hook = keyboard.on_press(self._on_press)
+        self._combo_held.clear()
+        self._hook = keyboard.hook(self._on_key)
 
     def stop(self) -> None:
         if not self._listening:
@@ -87,10 +100,23 @@ class HotstringManager:
     def is_running(self) -> bool:
         return self._listening
 
-    def _on_press(self, event) -> None:
+    def _on_key(self, event) -> None:
         # Roda na thread do hook do `keyboard` — evitar trabalho pesado
-        name = event.name or ""
+        scan = event.scan_code
         with self._lock:
+            if scan in _COMBO_SCANS:
+                if event.event_type == "down":
+                    self._combo_held[scan] = time.monotonic()
+                    self._buffer.clear()
+                else:
+                    self._combo_held.pop(scan, None)
+                return
+            if event.event_type != "down" or scan in _NEUTRAL_SCANS:
+                return
+            now = time.monotonic()
+            if any(now - t < self._COMBO_TIMEOUT_S for t in self._combo_held.values()):
+                return   # Ctrl+V, Alt+Tab...: não é texto digitado
+            name = event.name or ""
             if name == "backspace":
                 if self._buffer:
                     self._buffer.pop()
@@ -103,7 +129,7 @@ class HotstringManager:
             elif len(name) == 1:
                 self._buffer.append(name)
             else:
-                # Tecla especial (shift, ctrl, F1, etc) — limpa buffer
+                # Tecla especial (setas, F1, Esc...) — limpa buffer
                 self._buffer.clear()
                 return
             if len(self._buffer) > self.BUFFER_SIZE:
@@ -137,6 +163,10 @@ class HotstringManager:
 
     def _do_expand(self, trigger_len: int, expand_text: str,
                     force_type: bool = False) -> None:
+        # 0. O último caractere do trigger costuma exigir Shift (":"). Ainda
+        # apertado, ele transformaria o Ctrl+V em Ctrl+Shift+V.
+        for key in ("shift", "shiftright"):
+            self._driver.perform_key_up(key)
         # 1. Apaga o trigger (backspaces individuais — rápido o suficiente)
         for _ in range(trigger_len):
             self._driver.perform_type("key", "backspace")
