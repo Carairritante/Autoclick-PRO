@@ -412,9 +412,11 @@ class TypeLoop:
                     return
                 self._driver.perform_type("char", ch)
             return
-        time.sleep(0.03)  # pequeno delay para o clipboard "assentar"
+        # Delays alinhados com paste_text (driver.py). 80ms pre e 80ms pos
+        # cobrem Discord/WhatsApp/Roblox em loops longos sem cortar.
+        time.sleep(0.08)
         pyautogui.hotkey("ctrl", "v")
-        time.sleep(0.05)  # tempo do app processar o paste
+        time.sleep(0.08)
 
 
 class MacroContext:
@@ -1027,10 +1029,10 @@ class SequentialRunner:
                     time.sleep(0.3)
         elif action == "http_request":
             self._do_http_request(step, ctx)
-        elif action == "ai_prompt":
-            self._do_ai_prompt(step, ctx)
         elif action == "fishing_pd_track":
             self._do_fishing_pd_track(step, ctx)
+        elif action == "open_target":
+            self._do_open_target(step, ctx)
         elif action == "note":
             pass  # comentario decorativo; nao executa nada
         elif action == "set_var":
@@ -1125,60 +1127,34 @@ class SequentialRunner:
                 ctx.variables[step.http_save_status_var] = -1
                 self._notify_var(step.http_save_status_var, -1)
 
-    # ── Helper para ai_prompt ────────────────────────────────────────────────
-    def _do_ai_prompt(self, step, ctx: MacroContext) -> None:
-        """Envia prompt a uma LLM (Ollama local ou API OpenAI-compatível).
+    # ── Helper para open_target ──────────────────────────────────────────────
+    def _do_open_target(self, step, ctx: MacroContext) -> None:
+        """Abre/foca um Alvo salvo (app, browser URL, ou janela existente).
 
-        Interpola {var} no prompt e system prompt. Salva resposta em var_name.
-        Se ai_vision_enabled, captura região (x,y,ocr_w,ocr_h) e envia como imagem.
-        Em erro, salva "[ERRO: ...]" na variável — não para o macro.
+        Carrega o TargetManager singleton via core.targets, busca por id,
+        chama launch_target() (que ja foca se janela existe) e aguarda
+        a janela aparecer ate target_wait_s segundos.
+
+        Falha silenciosa: se target_id nao existe, nao acha exe, ou janela
+        nao aparece no timeout, segue pro proximo step. Macro pode envelopar
+        num if + check de variavel pra branch de erro se quiser.
         """
-        prompt = self._resolve_var_value(step.ai_prompt_text or "", ctx)
-        if not prompt:
+        if not step.target_id:
             return
-
-        system = self._resolve_var_value(step.ai_system_prompt or "", ctx)
-        messages: list[dict] = []
-        if system:
-            messages.append({"role": "system", "content": system})
-        messages.append({"role": "user", "content": prompt})
-
-        # ── Vision: captura região da tela e codifica como PNG base64 ────
-        images: list[str] | None = None
-        if step.ai_vision_enabled and step.x is not None and step.y is not None \
-                and step.ocr_w > 0 and step.ocr_h > 0:
-            try:
-                import base64
-                import io
-                img = self._driver.capture_region(
-                    step.x, step.y, step.ocr_w, step.ocr_h)
-                buf = io.BytesIO()
-                img.save(buf, format="PNG")
-                images = [base64.b64encode(buf.getvalue()).decode("ascii")]
-            except Exception as exc:
-                if step.var_name:
-                    ctx.variables[step.var_name] = f"[ERRO: captura de tela falhou: {exc}]"
-                    self._notify_var(step.var_name, ctx.variables[step.var_name])
-                return
-
-        from core.ai_client import call_llm
-        backend = step.ai_backend or "ollama"
-        success, text = call_llm(
-            backend=backend,
-            model=step.ai_model or ("llama3.2" if backend == "ollama" else ""),
-            messages=messages,
-            api_key=self._resolve_var_value(step.ai_api_key or "", ctx),
-            base_url=step.ai_base_url or "",
-            timeout_s=step.ai_timeout_s or 30,
-            temperature=step.ai_temperature,
-            images=images,
-        )
-
-        if step.var_name:
-            # Sucesso: strip; falha: já vem formatado como "[ERRO: ...]"
-            out = text.strip() if success else text
-            ctx.variables[step.var_name] = out
-            self._notify_var(step.var_name, out)
+        try:
+            from core.targets import (TargetManager, TARGETS_PATH,
+                                       launch_target, wait_for_target_window)
+        except ImportError:
+            return
+        mgr = TargetManager()
+        mgr.load(TARGETS_PATH)
+        target = mgr.get_by_id(step.target_id)
+        if not target:
+            return
+        if not launch_target(target):
+            return
+        wait_s = max(1, int(step.target_wait_s or 8))
+        wait_for_target_window(target, timeout_s=float(wait_s))
 
     # ── Helper para fishing_pd_track ─────────────────────────────────────────
     def _do_fishing_pd_track(self, step, ctx: MacroContext) -> None:

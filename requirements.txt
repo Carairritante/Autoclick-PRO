@@ -7,5 +7,9 @@ opencv-python>=4.8.0
 pytesseract>=0.3.10
 requests>=2.31.0
 mss>=9.0.0
+# Opcional: detectar URL ativa em Chrome/Edge/Firefox via UIAutomation
+# (usado pelo sistema de Alvos pra capturar URL de tab do browser)
+# Sem ela, captura de Alvos browser_url ainda funciona — so nao detecta URL.
+uiautomation>=2.0.0; sys_platform == "win32"
 qrcode[pil]>=7.4.2
 nuitka>=2.0.0

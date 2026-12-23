@@ -328,7 +328,7 @@ class MacroMixin:
         )
 
     def _collect_ui_profile(self) -> UIProfile:
-        """Coleta preferências de UI (hotkeys, som, multi-roblox)."""
+        """Coleta preferências de UI (hotkeys, som, multi-roblox, fast mode)."""
         return UIProfile(
             hk_clk=self.var_hk_clk.get(),
             hk_key=self.var_hk_key.get(),
@@ -338,6 +338,7 @@ class MacroMixin:
             hk_pause=self.var_hk_pause.get(),
             sound=self.var_sound.get(),
             multi_roblox=bool(self.var_multi_roblox.get()),
+            hotstring_fast_mode=bool(self.var_hotstring_fast.get()),
         )
 
     def _apply_script(self, script: MacroScript) -> None:
@@ -425,6 +426,13 @@ class MacroMixin:
                 _mr.enable()
             else:
                 _mr.disable()
+        except Exception:
+            pass
+        # hotstring fast mode: propaga pro HotstringManager
+        fast = bool(getattr(ui, "hotstring_fast_mode", False))
+        self.var_hotstring_fast.set(fast)
+        try:
+            self._hotstrings.fast_mode = fast
         except Exception:
             pass
         self._rebind_hotkeys()

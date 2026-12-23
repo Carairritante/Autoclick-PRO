@@ -596,13 +596,15 @@ class WindowsDriver:
         CF_UNICODETEXT = 13
         GMEM_MOVEABLE  = 0x0002
 
-        # Algumas vezes outro app ainda está com o clipboard aberto — tentar 5x
+        # Outro app pode estar com o clipboard aberto (Ditto, ClipboardFusion,
+        # etc). 10 tentativas x 30ms = 300ms total de tolerancia — antes 100ms
+        # falhava com gerenciadores de clipboard ativos.
         opened = False
-        for _ in range(5):
+        for _ in range(10):
             if _user32.OpenClipboard(None):
                 opened = True
                 break
-            time.sleep(0.02)
+            time.sleep(0.03)
         if not opened:
             return False
 
@@ -627,18 +629,26 @@ class WindowsDriver:
         finally:
             _user32.CloseClipboard()
 
-    def paste_text(self, text: str, preserve_clipboard: bool = True) -> bool:
+    def paste_text(self, text: str, preserve_clipboard: bool = True,
+                    fast_mode: bool = False) -> bool:
         """Cola texto via clipboard + Ctrl+V. Instantâneo vs digitar char-by-char.
 
         Muito mais rápido em apps com auto-format (WhatsApp/Discord) que
         re-processam a cada caractere digitado.
 
-        Se preserve_clipboard=True, salva e restaura o conteúdo anterior.
+        preserve_clipboard: se True, salva/restaura o conteudo anterior do
+            clipboard. Quando True, o delay pos-Ctrl+V e MAIOR (150ms) pra
+            garantir que o app terminou de ler antes de restaurar.
+        fast_mode: se True, usa delays minimos (80ms total). Ideal pra quem
+            nao se importa com perder o clipboard. Forca preserve_clipboard=False.
+
         Retorna False se o set_clipboard_text falhou (chamador pode fallback
         pra digitação tradicional).
         """
         if not text:
             return True
+        if fast_mode:
+            preserve_clipboard = False
         saved = ""
         if preserve_clipboard:
             try:
@@ -647,15 +657,23 @@ class WindowsDriver:
                 pass
         if not self.set_clipboard_text(text):
             return False
-        time.sleep(0.03)  # clipboard "assentar" antes do Ctrl+V
+        # Delay pre-Ctrl+V: tempo do clipboard "assentar". 30ms era curto
+        # demais em Discord/WhatsApp — 80ms cobre quase tudo.
+        time.sleep(0.03 if fast_mode else 0.08)
         # Ctrl+V via scan code — funciona em jogos com Raw Input
         self.perform_type("key", "ctrl+v")
-        time.sleep(0.05)  # app processar o paste antes de restaurar
+        # Delay pos-Ctrl+V: tempo do app LER do clipboard antes de restaurar.
+        # Discord/WhatsApp/Roblox levam 80-300ms. 50ms (antigo) provocava
+        # race em hotstrings sequenciais — restaurava enquanto app ainda lia.
         if preserve_clipboard:
+            time.sleep(0.15)
             try:
                 self.set_clipboard_text(saved)
             except Exception:
                 pass
+        else:
+            # Sem restore, basta um pequeno gap antes de devolver o controle
+            time.sleep(0.03)
         return True
 
     def get_clipboard_text(self) -> str:

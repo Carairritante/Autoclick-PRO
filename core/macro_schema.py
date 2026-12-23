@@ -90,19 +90,6 @@ class MacroStep:
     http_auth_value: str = ""          # token (bearer) ou "user:pass" (basic)
     http_timeout_s: int = 10
     http_save_status_var: str = ""     # opcional — salva status HTTP (200, 404, -1=erro)
-    # ai_prompt — envia prompt a LLM local (Ollama) ou API compatível. var_name salva a resposta.
-    ai_backend: str = "ollama"         # "ollama" | "openai" | "openrouter" | "groq" | "custom"
-    ai_model: str = ""                 # ex: "llama3.2", "gpt-4o-mini", "mixtral-8x7b-32768"
-    ai_prompt_text: str = ""           # prompt de usuário; aceita {variavel}
-    ai_system_prompt: str = ""         # system prompt (opcional)
-    ai_temperature: float = 0.7        # 0=determinístico, 1=criativo (ignorado pelo Ollama)
-    ai_base_url: str = ""              # URL base custom (Ollama: http://localhost:11434)
-    ai_api_key: str = ""               # API key (vazio pra Ollama local)
-    ai_timeout_s: int = 30             # timeout em segundos
-    # Vision (multimodal): se True, captura região definida por x/y/ocr_w/ocr_h
-    # e envia como imagem junto com o prompt. Requer modelo que suporte vision
-    # (ex: llama3.2-vision no Ollama, gpt-4o-mini em OpenAI).
-    ai_vision_enabled: bool = False
     # fishing_pd_track — pesca com PD control. Reusa x,y,ocr_w,ocr_h pra região,
     # color_rgb pra cor guia (azul do medidor), button pra qual segurar.
     fish_player_color: list | None = None    # cor do marcador do jogador (peixe)
@@ -118,6 +105,9 @@ class MacroStep:
     delay_ms_min: int = 0
     delay_ms_max: int = 0
     # note — nao executa; so exibe step.text como label decorativo na lista
+    # open_target — abre/foca um Alvo salvo (app, URL no browser, ou janela)
+    target_id: str = ""              # id do Target em profiles/targets.json
+    target_wait_s: int = 8           # quanto esperar a janela aparecer (segundos)
 
 
 @dataclass
@@ -194,6 +184,9 @@ class UIProfile:
     # Multi-Roblox: cria mutex ROBLOX_singletonEvent pra permitir varias
     # instancias simultaneas. Ver core/multi_roblox.py.
     multi_roblox: bool = False
+    # Hotstring fast mode: pula a restauracao do clipboard apos expandir
+    # (~3x mais rapido, mas o usuario perde o que tinha copiado antes).
+    hotstring_fast_mode: bool = False
 
 
 # ── Serialização ──────────────────────────────────────────────────────────────

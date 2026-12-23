@@ -31,6 +31,9 @@ class HotstringManager:
         self._hotstrings: list[dict] = []   # [{"trigger":":em:","expand":"...","enabled":True}]
         self._listening = False
         self._hook = None
+        # fast_mode: pula restauracao do clipboard apos paste (~3x mais rapido)
+        # mas o usuario perde o que estava no clipboard antes da expansion.
+        self.fast_mode = False
         # Callback opcional pra UI saber que disparou (estatística/visual)
         self.on_expand: Callable[[str], None] | None = None
 
@@ -137,6 +140,10 @@ class HotstringManager:
         # 1. Apaga o trigger (backspaces individuais — rápido o suficiente)
         for _ in range(trigger_len):
             self._driver.perform_type("key", "backspace")
+        # Espera o app processar os backspaces antes de colar. Sem isso,
+        # apps lentos (Discord, Roblox) ainda estao apagando quando o paste
+        # chega — efeito visivel: a expansion come a 1a letra ou nada acontece.
+        time.sleep(0.05)
         if not expand_text:
             return
         # 2a. Modo "forçar digitação": tecla-por-tecla via SendInput Unicode.
@@ -148,6 +155,6 @@ class HotstringManager:
             return
         # 2b. Modo padrão (paste): instantâneo, funciona na maioria dos apps.
         # Fallback char-by-char se clipboard falhar.
-        if not self._driver.paste_text(expand_text):
+        if not self._driver.paste_text(expand_text, fast_mode=self.fast_mode):
             for ch in expand_text:
                 self._driver.perform_type("char", ch)

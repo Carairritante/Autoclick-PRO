@@ -40,6 +40,21 @@ class HotstringTabMixin:
                                     bg=T["bg"], fg=T["subtext"], font=("Segoe UI", 9))
         self._hs_status.pack(side="left", padx=8)
 
+        # ── Modo rapido (sem preservar clipboard) ────────────────────
+        fast_row = tk.Frame(p, bg=T["bg"])
+        fast_row.pack(fill="x", padx=14, pady=(2, 0))
+        tk.Checkbutton(fast_row, text="⚡ Modo rapido (nao preserva clipboard)",
+                        variable=self.var_hotstring_fast,
+                        command=self._toggle_hotstring_fast,
+                        bg=T["bg"], fg=T["text"], selectcolor=T["sel"],
+                        activebackground=T["bg"],
+                        font=("Segoe UI", 9)).pack(side="left")
+        tk.Label(p,
+                 text="Sem o modo rapido: ~230ms por expansao, seu clipboard fica intacto.\n"
+                      "Com o modo rapido: ~80ms por expansao, mas o texto da hotstring fica no clipboard.",
+                 bg=T["bg"], fg=T["subtext"], font=("Segoe UI", 8),
+                 justify="left").pack(fill="x", padx=20, pady=(0, 4))
+
         btn_row = tk.Frame(p, bg=T["bg"])
         btn_row.pack(fill="x", padx=14, pady=(6, 4))
         self._btn(btn_row, "➕ Adicionar", self._hs_add,
@@ -104,6 +119,11 @@ class HotstringTabMixin:
 
     def _toggle_hotstrings(self) -> None:
         if self.var_hotstrings_active.get():
+            # Wire toast feedback ao expandir (chamado da thread do hook —
+            # marshal pra UI thread via after).
+            self._hotstrings.on_expand = self._on_hotstring_expanded
+            # Propaga fast_mode antes de start
+            self._hotstrings.fast_mode = bool(self.var_hotstring_fast.get())
             self._hotstrings.start()
             self._hs_status.config(text="🟢 (ativo)", fg=T["green"])
             self._set_status("✨  Hotstrings ativadas globalmente.")
@@ -111,6 +131,32 @@ class HotstringTabMixin:
             self._hotstrings.stop()
             self._hs_status.config(text="(desligado)", fg=T["subtext"])
             self._set_status("✨  Hotstrings desativadas.")
+
+    def _toggle_hotstring_fast(self) -> None:
+        """Liga/desliga o modo rapido (sem preservar clipboard)."""
+        fast = bool(self.var_hotstring_fast.get())
+        self._hotstrings.fast_mode = fast
+        try:
+            from ui.widgets import show_toast
+            msg = ("⚡ Modo rapido ativo: expansoes ~3x mais rapidas, "
+                   "mas o clipboard nao sera preservado."
+                   if fast else
+                   "Modo normal ativo: clipboard preservado, expansoes ~230ms.")
+            show_toast(self, msg, level="info" if fast else "success")
+        except Exception:
+            pass
+
+    def _on_hotstring_expanded(self, trigger: str) -> None:
+        """Callback chamado pelo HotstringManager apos disparar uma expansion.
+        Roda na thread do hook do keyboard — marshal pra UI thread via after.
+        """
+        try:
+            from ui.widgets import show_toast
+            self.after(0, lambda t=trigger:
+                       show_toast(self, f"✨ Expandiu: {t}", level="success",
+                                   duration_ms=1500))
+        except Exception:
+            pass
 
     def _hs_add(self) -> None:
         dlg = HotstringDialog(self, T)
