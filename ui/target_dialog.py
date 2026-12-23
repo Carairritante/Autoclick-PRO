@@ -117,6 +117,9 @@ class TargetCaptureDialog(tk.Toplevel):
         else:
             kind = "window_title"
             name = title or "Janela sem titulo"
+        exe = info.get("exe_path", "") if kind == "app" else ""
+        if proc == "applicationframehost.exe":
+            exe = ""   # apps da Microsoft Store: este processo só desenha a janela
         target = Target(
             name=name,
             kind=kind,
@@ -124,6 +127,7 @@ class TargetCaptureDialog(tk.Toplevel):
             title_pattern=title if kind == "window_title" else "",
             title_hint=self._extract_title_hint(title),
             process_hint=proc,
+            exe_path=exe,
         )
         self.deiconify()
         self._build_review_step(target)
@@ -179,7 +183,7 @@ class TargetCaptureDialog(tk.Toplevel):
 
         # Pra apps, deixa editar exe_path
         if target.kind == "app":
-            tk.Label(frm, text="Executavel (opcional — se vazio, foca janela):",
+            tk.Label(frm, text="Executável (abre o app se ele estiver fechado):",
                      bg=T["bg"], fg=T["subtext"], font=("Segoe UI", 9)
                      ).pack(anchor="w", pady=(8, 0))
             self._exe_var = tk.StringVar(value=target.exe_path)
