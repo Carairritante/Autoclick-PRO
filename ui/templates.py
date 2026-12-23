@@ -11,7 +11,6 @@ Adicionar template novo: anexar dict na lista TEMPLATES abaixo.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from tkinter import messagebox
 
 
 # ─── Categorias ──────────────────────────────────────────────────────
@@ -567,6 +566,8 @@ def apply_template(app, tpl: Template) -> bool:
     - macro: confirma se já tem steps, depois aplica MacroScript
     - hotstring: bloqueia duplicatas; adiciona à lista e salva
     """
+    from tkinter import messagebox
+
     if tpl.type == "autoclick":
         _set_vars(app, tpl.config)
         app._nb.select(app.tab_click)

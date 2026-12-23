@@ -13,6 +13,7 @@ mkdir "%TMPDIR%\AutoClickPro"
 
 REM Copiar pastas
 xcopy /e /i /y /q "core"   "%TMPDIR%\AutoClickPro\core\" >nul
+xcopy /e /i /y /q "studio" "%TMPDIR%\AutoClickPro\studio\" >nul
 xcopy /e /i /y /q "ui"     "%TMPDIR%\AutoClickPro\ui\" >nul
 if exist "assets" xcopy /e /i /y /q "assets" "%TMPDIR%\AutoClickPro\assets\" >nul
 

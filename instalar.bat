@@ -104,6 +104,9 @@ if not exist "%INSTALL_DIR%" mkdir "%INSTALL_DIR%"
 xcopy /e /i /y /q "%~dp0core" "%INSTALL_DIR%\core\" >nul 2>&1
 if !errorlevel! neq 0 echo  AVISO: falha ao copiar core/
 
+xcopy /e /i /y /q "%~dp0studio" "%INSTALL_DIR%\studio\" >nul 2>&1
+if !errorlevel! neq 0 echo  AVISO: falha ao copiar studio/
+
 xcopy /e /i /y /q "%~dp0ui" "%INSTALL_DIR%\ui\" >nul 2>&1
 if !errorlevel! neq 0 echo  AVISO: falha ao copiar ui/
 
@@ -301,6 +304,7 @@ exit /b 0
 echo  Limpando versao anterior ^(preservando profiles\^)...
 :: Pastas de codigo — regeneradas pela copia
 if exist "%INSTALL_DIR%\core"          rmdir /s /q "%INSTALL_DIR%\core"
+if exist "%INSTALL_DIR%\studio"        rmdir /s /q "%INSTALL_DIR%\studio"
 if exist "%INSTALL_DIR%\ui"            rmdir /s /q "%INSTALL_DIR%\ui"
 if exist "%INSTALL_DIR%\assets"        rmdir /s /q "%INSTALL_DIR%\assets"
 if exist "%INSTALL_DIR%\__pycache__"   rmdir /s /q "%INSTALL_DIR%\__pycache__"

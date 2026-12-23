@@ -152,6 +152,7 @@ class MacroScript:
     seq_positions: list = field(default_factory=list)
     rep_mode: str = "infinite"
     rep_count: str = "100"
+    rep_seconds: str = "60"      # usado quando rep_mode == "time"
     humanize: bool = False
     humanize_pct: str = "10"
     jitter: bool = False

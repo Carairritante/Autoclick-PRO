@@ -603,7 +603,7 @@ class MonitorMixin:
             self._ntfy.publish_async("❌ Uso: /window <parte do título>", priority=3)
             return
         from core.targets import focus_window
-        from ui.window_picker import list_visible_windows
+        from core.windows import list_visible_windows
         needle = title_substr.lower().strip()
         for hwnd, title in list_visible_windows():
             if needle in title.lower():
