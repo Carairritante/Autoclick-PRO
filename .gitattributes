@@ -1,0 +1,2 @@
+# O cmd do Windows pode não achar os rótulos (goto/call) de um .bat com fim de linha LF
+*.bat text eol=crlf
