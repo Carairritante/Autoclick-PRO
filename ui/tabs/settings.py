@@ -26,7 +26,7 @@ from core.macro_schema import (
     script_from_dict,
     ui_from_dict,
 )
-from core.paths import PROFILES_DIR
+from core.paths import PROFILES_DIR, SESSION_PATH
 from ui.theme import PIX_KEY, PIX_OWNER, T
 
 
@@ -174,7 +174,8 @@ class SettingsMixin:
         _add(self.var_hk_key.get(),   lambda: self.after(0, self.toggle_typing))
         _add(self.var_hk_macro.get(), lambda: self.after(0, self.toggle_macro))
         _add(self.var_hk_pause.get(), lambda: self.after(0, self._toggle_pause))
-        _add(self.var_hk_rec.get(),   lambda: self.after(0, self._macro_toggle_recording))
+        _add(self.var_hk_rec.get(),   lambda: self.after(
+            0, lambda: self._macro_toggle_recording(via_hotkey=True)))
         _add(self.var_hk_stop.get(),  lambda: self.after(0, self.stop_all))
 
     def _toggle_multi_roblox(self) -> None:
@@ -240,6 +241,61 @@ class SettingsMixin:
             os.fsync(f.fileno())
         os.replace(tmp, path)
 
+    # ─────────────────────────────────────────────────────────────
+    # SESSÃO — salva sozinha o que está na tela e restaura ao abrir
+    # ─────────────────────────────────────────────────────────────
+    _AUTOSAVE_MS = 15_000
+
+    def _save_session(self) -> None:
+        """Grava macro, ajustes e atalhos atuais, se mudaram desde a última vez."""
+        try:
+            data = profile_to_dict(self._collect_script(), self._collect_ui_profile())
+            if data == getattr(self, "_last_session", None):
+                return
+            os.makedirs(PROFILES_DIR, exist_ok=True)
+            self._atomic_write_json(SESSION_PATH, data)
+            self._last_session = data
+        except Exception as exc:
+            self._set_status(f"⚠  Não foi possível salvar a sessão: {exc}")
+
+    def _autosave_session(self) -> None:
+        self._save_session()
+        self.after(self._AUTOSAVE_MS, self._autosave_session)
+
+    def _restore_session(self) -> None:
+        """Restaura a sessão anterior e os nomes dos slots."""
+        slots: list[tuple[float, dict]] = []
+        for i, var in enumerate(self.var_slot_names, start=1):
+            path = os.path.join(PROFILES_DIR, f"slot{i}.json")
+            try:
+                with open(path, encoding="utf-8") as f:
+                    data = json.load(f)
+                var.set(data.get("slot_name", ""))
+                slots.append((os.path.getmtime(path), data))
+            except (OSError, ValueError, AttributeError):
+                continue
+
+        if not os.path.exists(SESSION_PATH):
+            # Primeira abertura após atualizar: antes, os atalhos só ficavam nos slots
+            if slots:
+                try:
+                    self._apply_ui_profile(ui_from_dict(max(slots, key=lambda s: s[0])[1]))
+                except (TypeError, AttributeError):
+                    pass
+            return
+        try:
+            with open(SESSION_PATH, encoding="utf-8") as f:
+                data = json.load(f)
+            self._apply_script(script_from_dict(data))
+            self._apply_ui_profile(ui_from_dict(data))
+        except Exception as exc:
+            # Guarda o arquivo ruim em vez de sobrescrever no próximo autosave
+            try:
+                os.replace(SESSION_PATH, SESSION_PATH + ".corrompido")
+            except OSError:
+                pass
+            self._set_status(f"⚠  Sessão anterior não pôde ser lida ({type(exc).__name__}).")
+
     def _save_slot(self, slot: int) -> None:
         from ui.widgets import show_toast
         os.makedirs(PROFILES_DIR, exist_ok=True)
@@ -267,8 +323,8 @@ class SettingsMixin:
         try:
             with open(path, encoding="utf-8") as f:
                 d = json.load(f)
+            # Teclas de atalho e som são do app, não do macro: não mudam aqui
             self._apply_script(script_from_dict(d))
-            self._apply_ui_profile(ui_from_dict(d))
             self.var_slot_names[slot - 1].set(d.get("slot_name", ""))
         except (OSError, KeyError, TypeError, ValueError) as e:
             self._set_status(f"❌  Slot {slot} corrompido ou inválido ({type(e).__name__}). Não carregado.")
@@ -302,7 +358,6 @@ class SettingsMixin:
                 with open(path, encoding="utf-8") as f:
                     d = json.load(f)
                 self._apply_script(script_from_dict(d))
-                self._apply_ui_profile(ui_from_dict(d))
             except (OSError, KeyError, TypeError, ValueError) as e:
                 self._set_status(f"❌  Arquivo inválido ({type(e).__name__}). Não carregado.")
                 return

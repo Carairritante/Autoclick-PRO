@@ -53,6 +53,7 @@ def main() -> None:
     cmd = [
         sys.executable, "-m", "nuitka",
         "--onefile",
+        "--enable-plugin=tk-inter",
         "--windows-console-mode=disable",
         "--include-package=core",
         "--include-package=ui",
@@ -61,13 +62,14 @@ def main() -> None:
         "--include-package=pynput",
         "--include-data-dir=assets=assets",
         "--output-dir=dist",
-        "--output-filename=autoclick_pro",
+        "--output-filename=autoclick_pro.exe",
     ]
 
     if icon:
         cmd.append(f"--windows-icon-from-ico={icon}")
 
-    cmd.append("ui/app.py")
+    # O ponto de entrada é o mesmo dos atalhos: ele impede abrir o app duas vezes
+    cmd.append("AutoClickPro.py")
 
     print("Iniciando build com Nuitka...")
     print(" ".join(cmd))

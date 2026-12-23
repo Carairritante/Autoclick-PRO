@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import re
 import time
 from ctypes import wintypes
 from typing import Tuple
@@ -52,6 +53,10 @@ _MOUSEEVENTF_MIDDLEDOWN= 0x0020   # windll: botão do meio press
 _MOUSEEVENTF_MIDDLEUP  = 0x0040   # windll: botão do meio release
 _MOUSEEVENTF_WHEEL     = 0x0800   # windll: scroll vertical
 _MOUSEEVENTF_ABSOLUTE  = 0x8000   # windll: coords em espaço 0-65535
+_MOUSEEVENTF_VIRTUALDESK = 0x4000 # windll: 0-65535 cobre TODOS os monitores
+# Movimento absoluto considerando todos os monitores (ver _normalize_coords)
+_MOUSEEVENTF_MOVE_ABS  = (_MOUSEEVENTF_MOVE | _MOUSEEVENTF_ABSOLUTE
+                          | _MOUSEEVENTF_VIRTUALDESK)
 _WHEEL_DELTA           = 120      # unidade padrão de scroll do Windows
 
 # Mapeia botão → (flag_down, flag_up) para SendInput
@@ -139,6 +144,10 @@ for _c in 'abcdefghijklmnopqrstuvwxyz':
 for _d in '0123456789':
     _VK_MAP[_d] = ord(_d)
 
+# Modificadores esquerdos têm o mesmo scan code do genérico
+_LEFT_MODIFIERS = {"shiftleft": "shift", "ctrlleft": "ctrl",
+                   "altleft": "alt", "winleft": "win"}
+
 # ⚠ CRÍTICO em x64: sem argtypes, ctypes trunca o ponteiro LPINPUT a 32 bits
 # causando falha silenciosa intermitente do SendInput (cliques que não disparam).
 _user32 = ctypes.windll.user32
@@ -177,7 +186,21 @@ class _POINT(ctypes.Structure):
 # ── Constantes de mensagens de janela e modificadores de botão ────────────────
 _WM_LBUTTONDOWN, _WM_LBUTTONUP = 0x0201, 0x0202
 _WM_RBUTTONDOWN, _WM_RBUTTONUP = 0x0204, 0x0205
-_MK_LBUTTON, _MK_RBUTTON       = 0x0001, 0x0002
+_WM_MBUTTONDOWN, _WM_MBUTTONUP = 0x0207, 0x0208
+_WM_MOUSEMOVE                  = 0x0200
+_MK_LBUTTON, _MK_RBUTTON, _MK_MBUTTON = 0x0001, 0x0002, 0x0010
+
+# Mapeia botão → (press, release, modificador) para PostMessage.
+# WM_xBUTTONDBLCLK é sempre WM_xBUTTONDOWN + 2.
+_BTN_POST: dict[str, tuple[int, int, int]] = {
+    "left":   (_WM_LBUTTONDOWN, _WM_LBUTTONUP, _MK_LBUTTON),
+    "right":  (_WM_RBUTTONDOWN, _WM_RBUTTONUP, _MK_RBUTTON),
+    "middle": (_WM_MBUTTONDOWN, _WM_MBUTTONUP, _MK_MBUTTON),
+}
+_CLR_INVALID = 0xFFFFFFFF   # GetPixel fora da área visível
+
+# Controles que o Windows não entrega como caractere: precisam ser a tecla
+_CHAR_KEYS = {"\n": "enter", "\t": "tab"}
 
 
 class WindowsDriver:
@@ -202,13 +225,21 @@ class WindowsDriver:
     def _normalize_coords(self, x: int, y: int) -> tuple[int, int]:
         """Converte coordenadas de tela para espaço normalizado 0-65535.
 
-        windll: user32.GetSystemMetrics — dimensões da tela primária
-        Necessário para MOUSEEVENTF_ABSOLUTE via SendInput.
+        windll: user32.GetSystemMetrics — área virtual (todos os monitores)
+        Necessário para MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK. A origem
+        pode ser negativa quando há monitor à esquerda ou acima do principal.
+        Mira o centro do pixel para o arredondamento do Windows não desviar 1px.
         """
-        user32 = ctypes.windll.user32
-        sm_cx = max(1, user32.GetSystemMetrics(0))
-        sm_cy = max(1, user32.GetSystemMetrics(1))
-        return (int(x) * 65535 // sm_cx, int(y) * 65535 // sm_cy)
+        metric = ctypes.windll.user32.GetSystemMetrics
+        left, top = metric(76), metric(77)      # SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN
+        width  = max(1, metric(78))             # SM_CXVIRTUALSCREEN
+        height = max(1, metric(79))             # SM_CYVIRTUALSCREEN
+
+        def norm(value: int, origin: int, size: int) -> int:
+            offset = min(max(int(value) - origin, 0), size - 1)
+            return (2 * offset + 1) * 65536 // (2 * size)
+
+        return norm(x, left, width), norm(y, top, height)
 
     def perform_click(
         self,
@@ -225,7 +256,7 @@ class WindowsDriver:
         """
         if x is not None and y is not None:
             nx, ny = self._normalize_coords(x, y)
-            self._send_mouse(_MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_MOVE, dx=nx, dy=ny)
+            self._send_mouse(_MOUSEEVENTF_MOVE_ABS, dx=nx, dy=ny)
         down, up = _BTN_SINPUT.get(button, _BTN_SINPUT["left"])
         n = burst * (2 if double else 1)
         for _ in range(n):
@@ -245,7 +276,7 @@ class WindowsDriver:
         """
         if x is not None and y is not None:
             nx, ny = self._normalize_coords(x, y)
-            self._send_mouse(_MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_MOVE, dx=nx, dy=ny)
+            self._send_mouse(_MOUSEEVENTF_MOVE_ABS, dx=nx, dy=ny)
         down, _ = _BTN_SINPUT.get(button, _BTN_SINPUT["left"])
         self._send_mouse(down)
 
@@ -276,7 +307,7 @@ class WindowsDriver:
         """
         if x is not None and y is not None:
             nx, ny = self._normalize_coords(x, y)
-            self._send_mouse(_MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_MOVE, dx=nx, dy=ny)
+            self._send_mouse(_MOUSEEVENTF_MOVE_ABS, dx=nx, dy=ny)
         if not smooth or dy == 0:
             self._send_mouse(_MOUSEEVENTF_WHEEL, data=int(dy * _WHEEL_DELTA))
             return
@@ -303,7 +334,7 @@ class WindowsDriver:
         """
         # 1. Move até origem
         nx, ny = self._normalize_coords(x1, y1)
-        self._send_mouse(_MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_MOVE, dx=nx, dy=ny)
+        self._send_mouse(_MOUSEEVENTF_MOVE_ABS, dx=nx, dy=ny)
         # 2. Pressiona botão
         down, up = _BTN_SINPUT.get(button, _BTN_SINPUT["left"])
         self._send_mouse(down)
@@ -317,7 +348,7 @@ class WindowsDriver:
                 cx = int(x1 + (x2 - x1) * t)
                 cy = int(y1 + (y2 - y1) * t)
                 nx, ny = self._normalize_coords(cx, cy)
-                self._send_mouse(_MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_MOVE, dx=nx, dy=ny)
+                self._send_mouse(_MOUSEEVENTF_MOVE_ABS, dx=nx, dy=ny)
                 time.sleep(step_ms)
         finally:
             # 4. Solta botão (sempre — mesmo em interrupção)
@@ -326,6 +357,8 @@ class WindowsDriver:
     def perform_type(self, kind: str, value: str) -> None:
         """Digita um caractere ou pressiona uma tecla especial.
 
+        Quebra de linha e tab viram Enter e Tab: navegadores e apps como o
+        Discord descartam esses caracteres quando chegam como Unicode.
         Para chars: usa SendInput com KEYEVENTF_UNICODE — funciona com qualquer
         layout de teclado (ABNT2, QWERTY, AZERTY) e qualquer caractere Unicode
         (ã, ç, à, ê, €, etc).
@@ -333,9 +366,12 @@ class WindowsDriver:
         hardware — aceito pelo Roblox e outros jogos que usam Raw Input.
         Para combos (ctrl+c, alt+f4, shift+tab): idem, via _send_combo_scancode.
         """
-        if kind == "char":
+        if kind == "char" and value == "\r":
+            return   # texto copiado do Windows usa \r\n: o \n já vira Enter
+        if kind == "char" and value not in _CHAR_KEYS:
             self._send_unicode(value)
             return
+        value = _CHAR_KEYS.get(value, value)
         # Combo (ex: "ctrl+c") → SendInput scan codes
         if "+" in value:
             parts = [p.strip().lower() for p in value.split("+") if p.strip()]
@@ -347,6 +383,32 @@ class WindowsDriver:
             pyautogui.press(value)  # fallback se scan code = 0 (tecla não mapeada no layout)
         elif not vk:
             pyautogui.press(value)  # fallback para teclas fora do _VK_MAP
+
+    def perform_key_down(self, key: str) -> None:
+        """Pressiona uma tecla sem soltar. Combine com perform_key_up."""
+        self._hold_key(key, down=True)
+
+    def perform_key_up(self, key: str) -> None:
+        """Solta uma tecla pressionada por perform_key_down."""
+        self._hold_key(key, down=False)
+
+    def _hold_key(self, key: str, down: bool) -> None:
+        name = key.lower()
+        vk = _VK_MAP.get(_LEFT_MODIFIERS.get(name, name))
+        scan = ctypes.windll.user32.MapVirtualKeyW(vk, 0) if vk else 0
+        if not scan:
+            (pyautogui.keyDown if down else pyautogui.keyUp)(name)
+            return
+        flags = _KEYEVENTF_SCANCODE
+        if vk in _EXTENDED_VKS:
+            flags |= _KEYEVENTF_EXTENDEDKEY
+        if not down:
+            flags |= _KEYEVENTF_KEYUP
+        inp = (_INPUT * 1)()
+        inp[0].type       = _INPUT_KEYBOARD
+        inp[0].ki.wScan   = scan
+        inp[0].ki.dwFlags = flags
+        ctypes.windll.user32.SendInput(1, inp, ctypes.sizeof(_INPUT))
 
     def _send_scancode(self, vk: int) -> bool:
         """Envia key press/release via SendInput com KEYEVENTF_SCANCODE.
@@ -409,18 +471,19 @@ class WindowsDriver:
         windll: user32.SendInput com flags KEYEVENTF_UNICODE + KEYEVENTF_KEYUP
         Independente do layout de teclado — envia o codepoint diretamente.
         """
-        code = ord(char)
-        inputs = (_INPUT * 2)()
-        # Key down
-        inputs[0].type       = _INPUT_KEYBOARD
-        inputs[0].ki.wScan   = code
-        inputs[0].ki.dwFlags = _KEYEVENTF_UNICODE
-        # Key up
-        inputs[1].type       = _INPUT_KEYBOARD
-        inputs[1].ki.wScan   = code
-        inputs[1].ki.dwFlags = _KEYEVENTF_UNICODE | _KEYEVENTF_KEYUP
+        # Emoji e outros acima de U+FFFF ocupam duas unidades UTF-16
+        raw = char.encode("utf-16-le")
+        units = [int.from_bytes(raw[i:i + 2], "little") for i in range(0, len(raw), 2)]
+        n = len(units)
+        inputs = (_INPUT * (n * 2))()
+        for i, unit in enumerate(units):
+            for item, flags in ((inputs[i], _KEYEVENTF_UNICODE),
+                                (inputs[n + i], _KEYEVENTF_UNICODE | _KEYEVENTF_KEYUP)):
+                item.type       = _INPUT_KEYBOARD
+                item.ki.wScan   = unit
+                item.ki.dwFlags = flags
         # windll: user32.SendInput — envia evento de teclado Unicode
-        ctypes.windll.user32.SendInput(2, inputs, ctypes.sizeof(_INPUT))
+        ctypes.windll.user32.SendInput(n * 2, inputs, ctypes.sizeof(_INPUT))
 
     def perform_click_virtual(
         self,
@@ -450,17 +513,24 @@ class WindowsDriver:
             return
 
         user32.ScreenToClient(hwnd, ctypes.byref(pt))
+        self._post_click(hwnd, pt, button, double, burst)
+
+    def _post_click(self, hwnd: int, pt: _POINT, button: str, double: bool,
+                    burst: int, hover: bool = False) -> None:
+        """Posta os cliques na fila da janela. pt em coordenadas de cliente.
+
+        O segundo clique de um duplo é WM_xBUTTONDBLCLK: o Windows só junta dois
+        cliques em um duplo quando vêm do mouse, nunca em mensagens postadas.
+        """
+        post = ctypes.windll.user32.PostMessageW
         lp = (pt.y << 16) | (pt.x & 0xFFFF)
-
-        if button == "right":
-            dn, up, mk = _WM_RBUTTONDOWN, _WM_RBUTTONUP, _MK_RBUTTON
-        else:
-            dn, up, mk = _WM_LBUTTONDOWN, _WM_LBUTTONUP, _MK_LBUTTON
-
-        n = burst * (2 if double else 1)
-        for _ in range(n):
-            user32.PostMessageW(hwnd, dn, mk, lp)
-            user32.PostMessageW(hwnd, up, 0,  lp)
+        down, up, mk = _BTN_POST.get(button, _BTN_POST["left"])
+        for _ in range(burst):
+            for press in ((down, down + 2) if double else (down,)):
+                if hover:
+                    post(hwnd, _WM_MOUSEMOVE, 0, lp)
+                post(hwnd, press, mk, lp)
+                post(hwnd, up,    0,  lp)
 
     def get_hwnd_at(self, x: int, y: int) -> tuple[int, str]:
         """Retorna (hwnd, título) da janela na coordenada de tela dada.
@@ -536,19 +606,7 @@ class WindowsDriver:
         # Converter screen → client coords desse target específico
         pt = _POINT(int(x_screen), int(y_screen))
         u32.ScreenToClient(target, ctypes.byref(pt))
-        lp = (pt.y << 16) | (pt.x & 0xFFFF)
-
-        if button == "right":
-            dn, up, mk = _WM_RBUTTONDOWN, _WM_RBUTTONUP, _MK_RBUTTON
-        else:
-            dn, up, mk = _WM_LBUTTONDOWN, _WM_LBUTTONUP, _MK_LBUTTON
-
-        _WM_MOUSEMOVE = 0x0200
-        n = burst * (2 if double else 1)
-        for _ in range(n):
-            u32.PostMessageW(target, _WM_MOUSEMOVE, 0,  lp)
-            u32.PostMessageW(target, dn,            mk, lp)
-            u32.PostMessageW(target, up,            0,  lp)
+        self._post_click(target, pt, button, double, burst, hover=True)
 
     def perform_move(self, x: int, y: int) -> None:
         """Move o cursor para a posição dada sem clicar.
@@ -575,6 +633,9 @@ class WindowsDriver:
     def get_pixel_color(self, x: int, y: int) -> tuple[int, int, int]:
         """Retorna (R, G, B) do pixel na coordenada de tela dada via GDI.
 
+        Lança OSError se o ponto estiver fora da tela (monitor desligado, por
+        exemplo). Sem isso o erro seria lido como branco (255, 255, 255).
+
         windll: user32.GetDC + gdi32.GetPixel + user32.ReleaseDC
         """
         # try/finally garante ReleaseDC mesmo se GetPixel lançar — sem isso,
@@ -584,6 +645,8 @@ class WindowsDriver:
             color = ctypes.windll.gdi32.GetPixel(dc, int(x), int(y))
         finally:
             ctypes.windll.user32.ReleaseDC(0, dc)
+        if color & 0xFFFFFFFF == _CLR_INVALID:
+            raise OSError(f"o ponto ({x}, {y}) está fora da tela")
         return (color & 0xFF, (color >> 8) & 0xFF, (color >> 16) & 0xFF)
 
     def set_clipboard_text(self, text: str) -> bool:
@@ -717,6 +780,26 @@ class WindowsDriver:
         except ImportError:
             return False
 
+    def virtual_screen(self) -> tuple[int, int, int, int]:
+        """(left, top, width, height) da área que cobre todos os monitores.
+
+        windll: user32.GetSystemMetrics — SM_XVIRTUALSCREEN a SM_CYVIRTUALSCREEN.
+        left e top são negativos com monitor à esquerda ou acima do principal.
+        """
+        metric = ctypes.windll.user32.GetSystemMetrics
+        return metric(76), metric(77), metric(78), metric(79)
+
+    def grab_screen(self, region: tuple[int, int, int, int] | None = None):
+        """Captura (x, y, w, h) da tela como PIL.Image; None = todos os monitores.
+
+        O pixel (0, 0) da imagem inteira corresponde a virtual_screen()[:2].
+        """
+        from PIL import ImageGrab
+        if region is None:
+            return ImageGrab.grab(all_screens=True)
+        x, y, w, h = (int(v) for v in region)
+        return ImageGrab.grab(bbox=(x, y, x + w, y + h), all_screens=True)
+
     def find_image_on_screen(
         self,
         image_data_b64: str | None,
@@ -727,8 +810,8 @@ class WindowsDriver:
         """Procura imagem template na tela. Retorna (left, top, w, h) ou None.
 
         timeout_ms=0 = uma única tentativa; >0 = retry até encontrar ou timeout.
-        region: (x, y, w, h) limita a busca a uma área; None = tela inteira.
-        Usa pyautogui.locateOnScreen (requer Pillow + opencv-python).
+        region: (x, y, w, h) limita a busca a uma área; None = todos os monitores.
+        Usa pyautogui.locate (requer Pillow + opencv-python).
         """
         if not image_data_b64:
             return None
@@ -747,28 +830,24 @@ class WindowsDriver:
         deadline = time.monotonic() + max(0, timeout_ms) / 1000
         while True:
             try:
-                found = pyautogui.locateOnScreen(
-                    tpl_img,
+                left, top = (region or self.virtual_screen())[:2]
+                found = pyautogui.locate(
+                    tpl_img, self.grab_screen(region),
                     confidence=max(0.5, min(1.0, threshold)),
-                    region=region,
                 )
             except Exception:
                 found = None
             if found:
-                return (int(found.left), int(found.top),
+                return (int(found.left + left), int(found.top + top),
                         int(found.width), int(found.height))
             if timeout_ms <= 0 or time.monotonic() >= deadline:
                 return None
             time.sleep(0.1)
 
     def capture_region(self, x: int, y: int, w: int, h: int):
-        """Captura screenshot de uma região da tela via PIL.ImageGrab.
-
-        Retorna PIL.Image ou None se PIL/ImageGrab não disponível.
-        """
+        """Igual a grab_screen, mas retorna None se a captura falhar."""
         try:
-            from PIL import ImageGrab
-            return ImageGrab.grab(bbox=(int(x), int(y), int(x + w), int(y + h)))
+            return self.grab_screen((x, y, w, h))
         except Exception:
             return None
 
@@ -799,38 +878,32 @@ class WindowsDriver:
         lang: str = "eng",
         min_confidence: int = 50,
     ) -> tuple[int, int, int, int] | None:
-        """Procura `text` na tela via OCR. Retorna (cx, cy, w, h) ou None.
+        """Procura `text` na tela via OCR. Retorna (x, y, w, h) ou None.
 
         Diferente de `find_image_on_screen`, não precisa template — só o texto
         escrito. Funciona com qualquer fonte/cor/tamanho contanto que o OCR
         consiga ler.
 
-        region: (x, y, w, h) — limita a busca a uma região da tela. None = tela
-                inteira (mais lento, ~500ms-2s vs ~100-300ms numa região).
-        match_mode: "contains" (substring) | "exact" (palavra inteira igual) |
+        region: (x, y, w, h) — limita a busca a uma região da tela. None = todos
+                os monitores (mais lento, ~500ms-2s vs ~100-300ms numa região).
+        match_mode: "contains" (substring) | "exact" (palavras inteiras iguais) |
                     "regex" (padrão regex)
+        `text` pode ter várias palavras, desde que estejam na mesma linha da tela.
         min_confidence: Tesseract retorna -1 a 100 por palavra; descartamos
                         leituras <50% pois costumam ser lixo.
 
-        Retorna o centro da bounding box da MELHOR match (maior confiança),
-        ou None se não achou ou pytesseract/Tesseract indisponíveis.
+        Retorna a bounding box da MELHOR match (maior confiança), ou None se não
+        achou ou pytesseract/Tesseract indisponíveis.
         """
-        if not text:
+        if not text.strip():
             return None
         try:
-            from PIL import ImageGrab
             import pytesseract
         except ImportError:
             return None
         try:
-            if region:
-                rx, ry, rw, rh = region
-                img = ImageGrab.grab(bbox=(int(rx), int(ry),
-                                            int(rx + rw), int(ry + rh)))
-                ox, oy = int(rx), int(ry)
-            else:
-                img = ImageGrab.grab()
-                ox, oy = 0, 0
+            img = self.grab_screen(region)
+            ox, oy = (int(v) for v in (region or self.virtual_screen())[:2])
             # image_to_data retorna dict com listas paralelas:
             # text[i], left[i], top[i], width[i], height[i], conf[i]
             data = pytesseract.image_to_data(
@@ -840,47 +913,61 @@ class WindowsDriver:
         except Exception:
             return None
 
-        # Prepara o padrão de busca
-        needle = text if case_sensitive else text.lower()
-        if match_mode == "regex":
-            try:
-                import re as _re
-                flags = 0 if case_sensitive else _re.IGNORECASE
-                pattern = _re.compile(text, flags)
-            except Exception:
-                return None
-        # Itera palavras procurando match com maior confiança
-        best: tuple[int, int, int, int, float] | None = None  # x,y,w,h,conf
-        n = len(data.get("text", []))
-        for i in range(n):
-            word = (data["text"][i] or "").strip()
-            if not word:
-                continue
+        flags = 0 if case_sensitive else re.IGNORECASE
+        try:
+            pattern = re.compile(text if match_mode == "regex" else
+                                 r"\s+".join(map(re.escape, text.split())), flags)
+        except re.error:
+            return None
+
+        # O Tesseract devolve uma entrada por palavra: junta as de cada linha
+        lines: dict[tuple, list[tuple[str, int, float]]] = {}
+        for i, word in enumerate(data.get("text", [])):
+            word = (word or "").strip()
             try:
                 conf = float(data["conf"][i])
             except (ValueError, TypeError):
                 conf = -1
-            if conf < min_confidence:
-                continue
-            hay = word if case_sensitive else word.lower()
-            matched = False
-            if match_mode == "exact":
-                matched = (hay == needle)
-            elif match_mode == "regex":
-                matched = bool(pattern.search(word))
-            else:  # contains
-                matched = (needle in hay)
-            if not matched:
-                continue
-            x = int(data["left"][i]) + ox
-            y = int(data["top"][i]) + oy
-            w = int(data["width"][i])
-            h = int(data["height"][i])
-            if best is None or conf > best[4]:
-                best = (x, y, w, h, conf)
+            if word and conf >= min_confidence:
+                key = tuple(data[k][i] for k in ("block_num", "par_num", "line_num"))
+                lines.setdefault(key, []).append((word, i, conf))
+
+        best: tuple[float, list[int]] | None = None   # confiança, índices das palavras
+        for words in lines.values():
+            for conf, indexes in self._match_words(pattern, words, match_mode == "exact"):
+                if best is None or conf > best[0]:
+                    best = (conf, indexes)
         if best is None:
             return None
-        return (best[0], best[1], best[2], best[3])
+        left   = min(int(data["left"][i]) for i in best[1])
+        top    = min(int(data["top"][i]) for i in best[1])
+        right  = max(int(data["left"][i]) + int(data["width"][i]) for i in best[1])
+        bottom = max(int(data["top"][i]) + int(data["height"][i]) for i in best[1])
+        return (left + ox, top + oy, right - left, bottom - top)
+
+    @staticmethod
+    def _match_words(pattern: re.Pattern, words: list[tuple[str, int, float]],
+                     whole: bool):
+        """Gera (confiança, índices) dos trechos da linha que casam com o padrão.
+
+        whole=True exige que o trecho comece e termine em limite de palavra.
+        """
+        # Palavra a palavra primeiro: um regex com ^ e $ vale para uma palavra só
+        for word, i, conf in words:
+            if pattern.fullmatch(word) if whole else pattern.search(word):
+                yield conf, [i]
+        starts, pos = [], 0
+        for word, *_ in words:
+            starts.append(pos)
+            pos += len(word) + 1
+        ends = [start + len(w[0]) for start, w in zip(starts, words)]
+        for m in pattern.finditer(" ".join(w[0] for w in words)):
+            if whole and (m.start() not in starts or m.end() not in ends):
+                continue
+            hit = [w for w, start, end in zip(words, starts, ends)
+                   if start < m.end() and end > m.start()]
+            if len(hit) > 1:
+                yield min(conf for *_, conf in hit), [i for _, i, _ in hit]
 
     def has_tesseract(self) -> bool:
         """True se pytesseract conseguir invocar o binário do Tesseract."""

@@ -5,7 +5,7 @@ janela alvo.
 Requisitos do host (AutoClickPro):
   Attrs:   _driver, _macro_runner, _click_running, _type_running,
            _seq_positions, _overlay, _target_hwnd, _target_win_name,
-           _session_clicks, _session_start, _recent_clicks, _stats_after_id,
+           _session_start, _recent_clicks, _stats_after_id,
            tab_click, var_mouse_btn, var_click_type, var_burst,
            var_interval_h/m/s/ms, var_pos_mode, var_pos_x, var_pos_y,
            var_humanize, var_humanize_pct, var_jitter, var_jitter_px,
@@ -278,7 +278,6 @@ class ClickMixin:
     # STATS LOOP
     # ─────────────────────────────────────────────────────────────
     def _start_stats(self) -> None:
-        self._session_clicks = 0
         self._session_start  = time.monotonic()
         self._recent_clicks.clear()
         if self._stats_after_id:
@@ -292,27 +291,23 @@ class ClickMixin:
             self.lbl_stats.config(text="")
             return
         now = time.monotonic()
-        while self._recent_clicks and now - self._recent_clicks[0] > 1.0:
+        clicks = self._macro_runner.get_click_loop().clicks
+        self._recent_clicks.append((now, clicks))
+        while now - self._recent_clicks[0][0] > 1.1:
             self._recent_clicks.popleft()
-        cps     = len(self._recent_clicks)
+        since, before = self._recent_clicks[0]
+        cps     = round((clicks - before) / (now - since)) if now > since else 0
         elapsed = now - self._session_start if self._session_start else 0
-        avg_cps = self._session_clicks / elapsed if elapsed > 0 else 0.0
+        avg_cps = clicks / elapsed if elapsed > 0 else 0.0
 
         self.lbl_cps.config(text=f"{cps} CPS")
-        self.lbl_total.config(text=f"{self._session_clicks}")
+        self.lbl_total.config(text=f"{clicks}")
         self.lbl_cps.pack(side="right", padx=2)
         self.lbl_total.pack(side="right", padx=2)
         self.lbl_stats.config(
-            text=f"⏱ {self._fmt_time(elapsed)}   ∑ {self._session_clicks}   ⌀ {avg_cps:.1f} CPS"
+            text=f"⏱ {self._fmt_time(elapsed)}   ∑ {clicks}   ⌀ {avg_cps:.1f} CPS"
         )
         self._stats_after_id = self.after(250, self._stats_loop)
-
-    # ─────────────────────────────────────────────────────────────
-    # CLICK EVENT (chamado pelo ClickLoop de outra thread)
-    # ─────────────────────────────────────────────────────────────
-    def _on_click_event(self) -> None:
-        self._session_clicks += 1
-        self._recent_clicks.append(time.monotonic())
 
     # ─────────────────────────────────────────────────────────────
     # AUTO CLICKER
@@ -368,7 +363,6 @@ class ClickMixin:
             rep_mode=self.var_rep_mode.get(),
             rep_count=rep_count,
             sound_enabled=self.var_sound.get(),
-            on_click=lambda: self.after(0, self._on_click_event),
             # self.after é thread-safe — agenda overlay no thread da UI
             on_overlay_update=lambda x, y: self.after(0, lambda a=x, b=y: self._move_overlay(a, b)),
             on_stop=lambda: self.after(0, self._stop_clicking),
@@ -388,7 +382,8 @@ class ClickMixin:
         click_loop.start()
 
     def _stop_clicking(self) -> None:
-        self._macro_runner.get_click_loop().stop()
+        click_loop = self._macro_runner.get_click_loop()
+        click_loop.stop()
         self._click_running = False
         self._stop_pulse(self.click_btn)
         self.click_btn.config(bg=T["accent"], fg="#ffffff")
@@ -396,7 +391,7 @@ class ClickMixin:
         self._set_pill(self._pill_clk, False)
         if not self._type_running and not self._macro_running:
             self._run_indicator_stop()
-        self._set_status(f"⏹  autoclicker parado.  ∑ {self._session_clicks} cliques.")
+        self._set_status(f"⏹  autoclicker parado.  ∑ {click_loop.clicks} cliques.")
         if self._overlay:
             try:
                 self._overlay.destroy()

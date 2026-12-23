@@ -593,7 +593,11 @@ def apply_template(app, tpl: Template) -> bool:
             ):
                 return False
         from core.macro_schema import MacroScript
-        script = MacroScript(**tpl.config)
+        config = dict(tpl.config)
+        # Nos templates de macro, rep_* é a repetição do macro, não a do clicker
+        config["macro_rep_mode"] = config.pop("rep_mode", "infinite")
+        config["macro_rep_count"] = config.pop("rep_count", "1")
+        script = MacroScript(**config)
         app._apply_script(script)
         app._nb.select(app.tab_macro)
         app._set_status(f"📚 Template carregado: {tpl.name}", toast=True)

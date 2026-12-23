@@ -37,6 +37,8 @@ ACTION_LABELS: dict[str, str] = {
     "wait_window":    "🪟 Aguardar Janela",
     "scroll":         "🖱 Scroll",
     "key_press":      "🔑 Tecla",
+    "key_down":       "🔑⬇ Segurar Tecla",
+    "key_up":         "🔑⬆ Soltar Tecla",
     "pixel_check":    "🎨 Pixel Check",
     "image_click":    "🖼 Image Click",
     "click_text":     "🔤 Click Texto (OCR)",
@@ -76,6 +78,8 @@ ACTION_DESCRIPTIONS: dict[str, str] = {
     "wait_pixel":   "Espera um pixel ficar de uma cor específica. Rápido (~5ms reação) — ideal pra skill checks de jogos.",
     "scroll":       "Rola o scroll do mouse (positivo = sobe, negativo = desce).",
     "key_press":    "Aperta uma tecla. Aceita combos como ctrl+c, alt+f4, shift+tab.",
+    "key_down":     "Pressiona e SEGURA uma tecla. Combine com Soltar Tecla depois. Ex: segurar W pra andar.",
+    "key_up":       "Solta uma tecla segurada antes com Segurar Tecla.",
     "pixel_check":  "Lê a cor de um pixel — se bater (ou não), pula N steps. É um 'if' visual.",
     "image_click":  "Procura uma imagem na tela e clica nela. Se move junto se a UI mudar.",
     "click_text":   "Procura uma palavra/frase na tela (qualquer fonte/cor) e clica. Ex: digite 'EASY' e ele clica onde achar.",
@@ -107,6 +111,7 @@ ACTION_CATEGORY: dict[str, str] = {
     "mouse_down": "mouse", "mouse_up": "mouse",
     "move": "mouse", "drag": "mouse", "scroll": "mouse",
     "type": "keyboard", "key_press": "keyboard",
+    "key_down": "keyboard", "key_up": "keyboard",
     "wait": "wait", "wait_image": "wait", "wait_pixel": "wait", "wait_window": "wait",
     "pixel_check": "vision", "image_click": "vision",
     "click_text": "vision", "ocr_read": "vision",
@@ -197,7 +202,7 @@ def step_to_params_str(step: MacroStep) -> str:
         coord = f"({step.x}, {step.y})" if step.x is not None else "(cursor)"
         dire = "↑" if step.scroll_dy > 0 else "↓"
         return f"{coord} {dire}{abs(step.scroll_dy)}"
-    elif a == "key_press":
+    elif a in ("key_press", "key_down", "key_up"):
         return step.key or ""
     elif a == "pixel_check":
         coord = f"({step.x}, {step.y})" if step.x is not None else "(cursor)"
@@ -521,6 +526,7 @@ class StepDialog(tk.Toplevel):
         super().__init__(parent)
         self._T      = T
         self._driver = driver
+        self._step   = step
         self._result: MacroStep | None = None
 
         self.title("Editar Step" if step else "Adicionar Step")
@@ -959,14 +965,15 @@ class StepDialog(tk.Toplevel):
                      bg=T["bg"], fg=T["subtext"], font=("Segoe UI", 8)
                      ).grid(row=1, column=1, columnspan=3, sticky="w")
 
-        elif action == "key_press":
+        elif action in ("key_press", "key_down", "key_up"):
             lbl("Tecla:", 0)
             key_cb = ttk.Combobox(f, textvariable=self._var_key,
                                    values=COMMON_KEYS, width=16,
                                    font=("Consolas", 10))
             key_cb.grid(row=0, column=1, sticky="w")
-            lbl("Repetir:", 1)
-            entry(self._var_repeat, 1, w=5)
+            if action == "key_press":
+                lbl("Repetir:", 1)
+                entry(self._var_repeat, 1, w=5)
 
         elif action == "wait":
             lbl("Aguardar (ms):", 0)
@@ -1652,7 +1659,7 @@ class StepDialog(tk.Toplevel):
         if action != "wait":
             lbl("Delay pré-step (ms):", 10)
             entry(self._var_delay, 10)
-        if action not in ("wait", "type", "key_press"):
+        if action not in ("wait", "type", "key_press", "key_down", "key_up"):
             lbl("Repetir:", 11)
             entry(self._var_repeat, 11, w=5)
 
@@ -2318,7 +2325,7 @@ class StepDialog(tk.Toplevel):
             delay_ms=delay,
             button=self._var_button.get(),
             text=text,
-            key=self._var_key.get() if action == "key_press" else None,
+            key=self._var_key.get() if action in ("key_press", "key_down", "key_up") else None,
             scroll_dy=_int(self._var_scroll_dy, 3),
             scroll_smooth=bool(self._var_scroll_smooth.get()),
             repeat=repeat,
@@ -2376,6 +2383,11 @@ class StepDialog(tk.Toplevel):
             target_id=target_id,
             target_wait_s=target_wait_s,
         )
+        # Passo gravado com janela alvo: sem mudar o ponto, continua relativo a ela
+        old = self._step
+        if old and (old.x, old.y, old.x2, old.y2) == (x, y, x2, y2):
+            for name in ("rel_x", "rel_y", "rel_x2", "rel_y2"):
+                setattr(self._result, name, getattr(old, name))
         self.destroy()
 
     # ─────────────────────────────────────────────────────────────

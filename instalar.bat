@@ -121,8 +121,9 @@ echo         OK
 :: Gerar desinstalador
 (
   echo @echo off
-  echo echo Desinstalando AutoClick Pro...
-  echo rmdir /s /q "%INSTALL_DIR%"
+  echo echo Isto remove o AutoClick Pro e tambem os seus perfis e macros.
+  echo echo Para cancelar, feche esta janela.
+  echo pause
   echo :: Atalhos: Area de Trabalho ^(local + OneDrive sync^)
   echo del /f /q "%USERPROFILE%\Desktop\AutoClick Pro.lnk" 2^>nul
   echo del /f /q "%USERPROFILE%\OneDrive\Desktop\AutoClick Pro.lnk" 2^>nul
@@ -134,6 +135,8 @@ echo         OK
   echo del /f /q "%APPDATA%\Microsoft\Internet Explorer\Quick Launch\AutoClick Pro.lnk" 2^>nul
   echo echo Desinstalacao concluida.
   echo pause
+  echo :: Por ultimo e em uma linha so: a pasta contem este proprio arquivo
+  echo cd /d "%TEMP%" ^& rmdir /s /q "%INSTALL_DIR%"
 ) > "%INSTALL_DIR%\desinstalar.bat"
 
 :: 3. Instalar dependencias
