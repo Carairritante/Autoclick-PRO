@@ -119,9 +119,6 @@ class HotstringTabMixin:
 
     def _toggle_hotstrings(self) -> None:
         if self.var_hotstrings_active.get():
-            # Wire toast feedback ao expandir (chamado da thread do hook —
-            # marshal pra UI thread via after).
-            self._hotstrings.on_expand = self._on_hotstring_expanded
             # Propaga fast_mode antes de start
             self._hotstrings.fast_mode = bool(self.var_hotstring_fast.get())
             self._hotstrings.start()
@@ -150,13 +147,12 @@ class HotstringTabMixin:
         """Callback chamado pelo HotstringManager apos disparar uma expansion.
         Roda na thread do hook do keyboard — marshal pra UI thread via after.
         """
-        try:
+        def _notify() -> None:
             from ui.widgets import show_toast
-            self.after(0, lambda t=trigger:
-                       show_toast(self, f"✨ Expandiu: {t}", level="success",
-                                   duration_ms=1500))
-        except Exception:
-            pass
+            show_toast(self, f"✨ Expandiu: {trigger}", level="success", duration_ms=1500)
+            self._ntfy.fire_event("hotstring_fired", label=trigger)
+
+        self.after(0, _notify)
 
     def _hs_add(self) -> None:
         dlg = HotstringDialog(self, T)

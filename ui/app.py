@@ -35,7 +35,10 @@ from core.driver import WindowsDriver
 from core.engine import MacroRunner
 from core.hotstrings import HotstringManager
 from core.ntfy_client import NtfyClient
-from core.paths import HOTSTRINGS_PATH, NTFY_CONFIG_PATH, ONBOARDING_PATH, SCHEDULER_PATH
+from core.paths import (
+    ERROR_LOG_PATH, HOTSTRINGS_PATH, NTFY_CONFIG_PATH, ONBOARDING_PATH, PROFILES_DIR,
+    SCHEDULER_PATH, WINDOW_PATH,
+)
 from core.recorder import MacroRecorder
 from core.macro_schema import MacroStep, StopCondition
 from core.scheduler import SchedulerWorker
@@ -101,9 +104,8 @@ class AutoClickPro(
         self._debug_event: threading.Event | None = None
         self._recorder        = MacroRecorder()
         self._recorder_running = False
-        self._session_clicks  = 0
         self._session_start: float | None = None
-        self._recent_clicks   = collections.deque(maxlen=300)
+        self._recent_clicks   = collections.deque()   # (instante, total) do último segundo
         self._stats_after_id  = None
         self._tick_wav_path: str | None = None
         self._hk_capture_hook = None
@@ -142,15 +144,13 @@ class AutoClickPro(
             0, lambda m=msg, t=title:
                 (self._tray.notify(m, t) if self._tray else None)
         )
-        # Hotstring disparada → notifica monitores de evento
-        self._hotstrings.on_expand = lambda trig: self.after(
-            0, lambda t=trig: self._ntfy.fire_event("hotstring_fired", label=t)
-        )
+        # Hotstring disparada → aviso na tela + monitores de evento
+        self._hotstrings.on_expand = self._on_hotstring_expanded
 
         self._init_state()
         self._init_style()
         # Carrega ntfy ANTES de _build_ui para que os checkboxes reflitam o estado salvo
-        os.makedirs(os.path.join(_ROOT, "profiles"), exist_ok=True)
+        os.makedirs(PROFILES_DIR, exist_ok=True)
         self._ntfy.load(NTFY_CONFIG_PATH)
         if not self._ntfy.get_allowed_cmds():
             self._ntfy.set_allowed_cmds({"stop", "pause", "resume", "run",
@@ -923,8 +923,7 @@ class AutoClickPro(
     def _save_window_geometry(self) -> None:
         """Salva posição + tamanho da janela em profiles/window.json."""
         try:
-            path = os.path.join(_ROOT, "profiles", "window.json")
-            os.makedirs(os.path.dirname(path), exist_ok=True)
+            os.makedirs(PROFILES_DIR, exist_ok=True)
             # Se estiver em fullscreen, não persistir esse estado — salva último tamanho normal
             if self._is_fullscreen:
                 w, h = self._pre_fs_size
@@ -933,7 +932,7 @@ class AutoClickPro(
                 w, h = self.winfo_width(), self.winfo_height()
                 x, y = self.winfo_x(), self.winfo_y()
             data = {"x": x, "y": y, "w": w, "h": h, "theme": self._current_theme}
-            with open(path, "w", encoding="utf-8") as f:
+            with open(WINDOW_PATH, "w", encoding="utf-8") as f:
                 json.dump(data, f)
         except Exception:
             pass
@@ -941,10 +940,9 @@ class AutoClickPro(
     def _restore_window_geometry(self) -> None:
         """Restaura posição + tamanho + tema de profiles/window.json, se disponível."""
         try:
-            path = os.path.join(_ROOT, "profiles", "window.json")
-            if not os.path.exists(path):
+            if not os.path.exists(WINDOW_PATH):
                 return
-            with open(path, encoding="utf-8") as f:
+            with open(WINDOW_PATH, encoding="utf-8") as f:
                 data = json.load(f)
             x, y = data.get("x", 0), data.get("y", 0)
             w, h = data.get("w", 660), data.get("h", 780)
@@ -1133,11 +1131,11 @@ class AutoClickPro(
 if __name__ == "__main__":
     import sys
     import traceback
-    _log = os.path.join(_ROOT, "error.log")
     try:
         app = AutoClickPro()
         app.mainloop()
     except Exception:
-        with open(_log, "w", encoding="utf-8") as f:
+        os.makedirs(PROFILES_DIR, exist_ok=True)
+        with open(ERROR_LOG_PATH, "w", encoding="utf-8") as f:
             traceback.print_exc(file=f)
         raise

@@ -526,6 +526,7 @@ class StepDialog(tk.Toplevel):
         super().__init__(parent)
         self._T      = T
         self._driver = driver
+        self._step   = step
         self._result: MacroStep | None = None
 
         self.title("Editar Step" if step else "Adicionar Step")
@@ -2382,6 +2383,11 @@ class StepDialog(tk.Toplevel):
             target_id=target_id,
             target_wait_s=target_wait_s,
         )
+        # Passo gravado com janela alvo: sem mudar o ponto, continua relativo a ela
+        old = self._step
+        if old and (old.x, old.y, old.x2, old.y2) == (x, y, x2, y2):
+            for name in ("rel_x", "rel_y", "rel_x2", "rel_y2"):
+                setattr(self._result, name, getattr(old, name))
         self.destroy()
 
     # ─────────────────────────────────────────────────────────────

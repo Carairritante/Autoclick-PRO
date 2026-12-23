@@ -79,12 +79,13 @@ def _acquire_single_instance_lock():
 if __name__ == "__main__":
     _mutex = _acquire_single_instance_lock()
 
-    _log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "error.log")
     try:
         from ui.app import AutoClickPro
         app = AutoClickPro()
         app.mainloop()
     except Exception:
-        with open(_log, "w", encoding="utf-8") as f:
+        from core.paths import ERROR_LOG_PATH
+        os.makedirs(os.path.dirname(ERROR_LOG_PATH), exist_ok=True)
+        with open(ERROR_LOG_PATH, "w", encoding="utf-8") as f:
             traceback.print_exc(file=f)
         raise

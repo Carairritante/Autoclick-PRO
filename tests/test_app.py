@@ -20,11 +20,11 @@ def make_app(profiles, monkeypatch):
     import ui.tabs.macro, ui.tabs.monitor, ui.tabs.scheduler, ui.tabs.settings  # noqa: E401,F401
     for module in (app_module, ui.tabs.monitor, ui.tabs.scheduler, ui.tabs.settings):
         for name in ("PROFILES_DIR", "SESSION_PATH", "SCHEDULER_PATH", "NTFY_CONFIG_PATH",
-                     "HOTSTRINGS_PATH", "ONBOARDING_PATH"):
+                     "HOTSTRINGS_PATH", "ONBOARDING_PATH", "WINDOW_PATH"):
             if hasattr(module, name):
                 import core.paths
                 monkeypatch.setattr(module, name, getattr(core.paths, name))
-    monkeypatch.setattr(app_module, "_ROOT", str(profiles))
+    monkeypatch.setattr(app_module, "_ROOT", str(profiles))   # sem ícones
     monkeypatch.setattr(app_module, "HAS_TRAY", False)
     monkeypatch.setattr(app_module, "WindowsDriver", MagicMock)
     monkeypatch.setattr(app_module.AutoClickPro, "_maybe_show_welcome", lambda self: None)
@@ -158,3 +158,55 @@ def test_form_template_runs_once(make_app):
     app = make_app()
     apply_template(app, next(t for t in TEMPLATES if t.id == "form_tab_type"))
     assert (app.var_macro_rep_mode.get(), app.var_macro_rep_count.get()) == ("count", "1")
+
+
+def test_text_shortcut_alert_survives_turning_shortcuts_on(make_app):
+    app = make_app()
+    app._hotstrings.set_all([{"trigger": "vc", "expand": "você"}])
+    app.var_hotstrings_active.set(True)
+    app._toggle_hotstrings()
+    app._hotstrings.on_expand("vc")
+    app.update()
+    app._ntfy.fire_event.assert_called_with("hotstring_fired", label="vc")
+
+
+def test_click_rate_above_300_is_shown(make_app, monkeypatch):
+    app = make_app()
+    now = [100.0]
+    monkeypatch.setattr("ui.tabs.click.time.monotonic", lambda: now[0])
+    loop = MagicMock(clicks=0)
+    app._macro_runner = MagicMock()
+    app._macro_runner.get_click_loop.return_value = loop
+    app._click_running, app._session_start = True, 100.0
+    app._recent_clicks.clear()
+    for _ in range(12):
+        app._stats_loop()
+        now[0] += 0.25
+        loop.clicks += 200          # 800 por segundo
+    app._stats_loop()
+    assert "800" in app.lbl_cps.cget("text")
+
+
+def test_one_time_schedule_does_not_come_back(make_app, profiles):
+    app = make_app()
+    save_slot(app, 1, "a", 1)
+    fake_runner(app)
+    rule = ScheduleRule(name="r", macro_target="1", freq="once", enabled=False)
+    app._scheduler.add(rule)
+    app._fire_schedule(rule)
+    saved = json.loads((profiles / "scheduler.json").read_text(encoding="utf-8"))
+    assert saved["rules"][0]["enabled"] is False
+
+
+@pytest.mark.parametrize("new_x, kept", [("50", 0.25), ("60", None)])
+def test_editing_a_step_keeps_its_place_in_the_window(make_app, new_x, kept):
+    from ui.step_dialog import StepDialog
+    from ui.theme import T
+    app = make_app()
+    app.deiconify()
+    app.update()
+    step = MacroStep("click", x=50, y=60, rel_x=0.25, rel_y=0.5)
+    dialog = StepDialog(app, T, driver=MagicMock(), step=step)
+    dialog._var_x.set(new_x)
+    dialog._ok()
+    assert dialog._result.rel_x == kept
