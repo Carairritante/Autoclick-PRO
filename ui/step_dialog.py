@@ -46,7 +46,7 @@ ACTION_LABELS: dict[str, str] = {
     "clipboard_get":  "📋 Clipboard Get",
     "call_macro":     "📞 Chamar Macro",
     "http_request":   "🌐 HTTP Request",
-    "ai_prompt":      "🤖 Prompt IA",
+    "open_target":    "🎯 Abrir Alvo (App/URL/Janela)",
     "fishing_pd_track": "🎣 Pesca PD Tracking",
     "note":           "📌 Nota (comentário)",
     "if":             "🔀 If (condição)",
@@ -86,7 +86,7 @@ ACTION_DESCRIPTIONS: dict[str, str] = {
     "wait_window":  "Pausa o macro até uma janela com título (parcial) aparecer. Útil pra esperar app abrir.",
     "call_macro":   "Executa outro macro inteiro (slot 1/2/3 ou arquivo .json). Reusa lógica.",
     "http_request": "Chama uma API REST (Discord webhook, Telegram bot, Home Assistant, etc). Salva a resposta numa variável.",
-    "ai_prompt":    "Manda um prompt pra uma IA (Ollama local grátis, ou OpenAI/Groq/OpenRouter). Salva a resposta numa variável. Aceita {variavel} no prompt.",
+    "open_target":  "Abre um Alvo salvo (app, URL no navegador, ou janela). Voce captura uma vez clicando, e o macro vai direto ali. Mais facil que configurar key_press + URL na mao.",
     "fishing_pd_track": "Pesca avancada com PD control: rastreia marcador movel via 3 cores (guia + peixe + alvo) e segura/solta o mouse pra manter alinhado. Pra GPO Roblox e jogos similares.",
     "note":         "Nao faz nada — so exibe um label/comentario na lista de steps. Use pra documentar macros longos.",
     "if":           "Inicia bloco condicional. Steps até Else/EndIf rodam só se a condição der true.",
@@ -112,7 +112,8 @@ ACTION_CATEGORY: dict[str, str] = {
     "click_text": "vision", "ocr_read": "vision",
     "if": "logic", "else": "logic", "endif": "logic", "call_macro": "logic",
     "set_var": "variable", "clipboard_set": "variable", "clipboard_get": "variable",
-    "http_request": "integration", "ai_prompt": "integration",
+    "http_request": "integration",
+    "open_target": "integration",
     "fishing_pd_track": "fishing",
     "note": "note",
 }
@@ -131,7 +132,7 @@ CATEGORY_LABELS: dict[str, str] = {
     "vision":      "👁  Visão (OCR, Imagem, Pixel)",
     "logic":       "🔀  Lógica & Fluxo",
     "variable":    "📝  Variáveis",
-    "integration": "🌐  Integrações (HTTP, IA)",
+    "integration": "🌐  Integrações (HTTP)",
     "fishing":     "🎣  Pesca",
     "note":        "📌  Comentários",
 }
@@ -240,6 +241,23 @@ def step_to_params_str(step: MacroStep) -> str:
         if step.var_name:
             extras.append(f"→{{{step.var_name}}}")
         return f"{method} {url}" + (f"  [{' '.join(extras)}]" if extras else "")
+    elif a == "open_target":
+        # Resolve nome do target consultando o manager
+        name = "?"
+        try:
+            from core.targets import TargetManager, TARGETS_PATH
+            mgr = TargetManager()
+            mgr.load(TARGETS_PATH)
+            t = mgr.get_by_id(step.target_id)
+            if t:
+                name = f"{t.name} ({t.kind})"
+            elif step.target_id:
+                name = "(alvo nao encontrado)"
+            else:
+                name = "(sem alvo configurado)"
+        except Exception:
+            name = step.target_id or "?"
+        return f"🎯 {name}  espera {step.target_wait_s}s"
     elif a == "fishing_pd_track":
         guide = f"RGB{tuple(step.color_rgb)}" if step.color_rgb else "RGB(?)"
         region = f"{step.ocr_w}x{step.ocr_h}" if step.ocr_w and step.ocr_h else "?"
@@ -250,18 +268,6 @@ def step_to_params_str(step: MacroStep) -> str:
             extras.append(f"fps={step.fish_fps}")
         extra_str = f"  [{' '.join(extras)}]" if extras else ""
         return f"({step.x},{step.y}) {region}  guia={guide}  kp={step.fish_kp} kd={step.fish_kd}{extra_str}"
-    elif a == "ai_prompt":
-        backend = step.ai_backend or "ollama"
-        model   = step.ai_model or "?"
-        preview = (step.ai_prompt_text or "")[:28]
-        if len(step.ai_prompt_text or "") > 28:
-            preview += "…"
-        out = f"[{backend}/{model}]  \"{preview}\""
-        if getattr(step, "ai_vision_enabled", False):
-            out += "  👁"
-        if step.var_name:
-            out += f"  →{{{step.var_name}}}"
-        return out
     elif a == "if":
         ct = step.cond_type or "var"
         op = step.cond_op or ""
@@ -660,23 +666,10 @@ class StepDialog(tk.Toplevel):
         ))
         self._http_body_widget: tk.Text | None = None
         self._http_headers_widget: tk.Text | None = None
-        # ai_prompt
-        self._var_ai_backend       = tk.StringVar(value=step.ai_backend if step else "ollama")
-        self._var_ai_model         = tk.StringVar(value=step.ai_model if step else "")
-        self._var_ai_prompt_text   = tk.StringVar(value=step.ai_prompt_text if step else "")
-        self._var_ai_system_prompt = tk.StringVar(value=step.ai_system_prompt if step else "")
-        self._var_ai_temperature   = tk.StringVar(value=str(step.ai_temperature) if step else "0.7")
-        self._var_ai_base_url      = tk.StringVar(value=step.ai_base_url if step else "")
-        self._var_ai_api_key       = tk.StringVar(value=step.ai_api_key if step else "")
-        self._var_ai_timeout       = tk.StringVar(value=str(step.ai_timeout_s) if step else "30")
-        self._var_ai_show_advanced = tk.BooleanVar(value=bool(
-            step and step.action == "ai_prompt"
-            and (step.ai_system_prompt or step.ai_api_key or step.ai_base_url)
-        ))
-        self._var_ai_vision_enabled = tk.BooleanVar(
-            value=bool(step and getattr(step, "ai_vision_enabled", False)))
-        self._ai_prompt_widget: tk.Text | None = None
-        self._ai_system_widget: tk.Text | None = None
+        # open_target — id do alvo salvo + segundos pra esperar janela aparecer
+        self._var_target_id   = tk.StringVar(value=step.target_id if step else "")
+        self._var_target_wait = tk.StringVar(
+            value=str(step.target_wait_s) if step else "8")
         # fishing_pd_track — cores do player e target (RGB sets separados)
         _pc = step.fish_player_color if step and step.fish_player_color else [255, 255, 255]
         _tc = step.fish_target_color if step and step.fish_target_color else [25, 25, 25]
@@ -720,6 +713,38 @@ class StepDialog(tk.Toplevel):
             self._var_action.set(picker.result)
             self._set_action_btn_label(picker.result)
             self._refresh_fields()
+
+    def _set_target_btn_label(self, target_id: str) -> None:
+        """Atualiza o texto do botao de alvo com o nome friendly do target."""
+        if not hasattr(self, "_target_btn_var"):
+            return
+        try:
+            from core.targets import TargetManager, TARGETS_PATH
+            mgr = TargetManager()
+            mgr.load(TARGETS_PATH)
+            t = mgr.get_by_id(target_id) if target_id else None
+            if t:
+                self._target_btn_var.set(f"🎯 {t.name}  ({t.kind})   ▾")
+            else:
+                self._target_btn_var.set("Nenhum alvo selecionado   ▾")
+        except Exception:
+            self._target_btn_var.set("Nenhum alvo selecionado   ▾")
+
+    def _open_target_picker(self) -> None:
+        """Abre o TargetPickerDialog pra escolher/criar/remover alvos."""
+        try:
+            from core.targets import TargetManager, TARGETS_PATH
+            from ui.target_dialog import TargetPickerDialog
+        except ImportError:
+            return
+        mgr = TargetManager()
+        mgr.load(TARGETS_PATH)
+        picker = TargetPickerDialog(self, self._T, mgr,
+                                     current_id=self._var_target_id.get())
+        self.wait_window(picker)
+        if picker.result is not None:
+            self._var_target_id.set(picker.result)
+            self._set_target_btn_label(picker.result)
 
     def _refresh_fields(self) -> None:
         """Reconstrói os campos dinâmicos conforme a ação selecionada."""
@@ -1442,154 +1467,39 @@ class StepDialog(tk.Toplevel):
             entry(self._var_delay, 10)
             return
 
-        if action == "ai_prompt":
-            lbl("Backend:", 0)
-            ttk.Combobox(f, textvariable=self._var_ai_backend,
-                         values=["ollama", "openai", "openrouter", "groq", "custom"],
-                         state="readonly", width=14, font=("Segoe UI", 10)
-                         ).grid(row=0, column=1, sticky="w")
-            self._var_ai_backend.trace_add("write", lambda *_: self._refresh_fields())
+        if action == "open_target":
+            # ── Selecao do Alvo ──────────────────────────────────────
+            tk.Label(f, text="Alvo:", bg=T["bg"], fg=T["text"],
+                     font=("Segoe UI", 10)
+                     ).grid(row=0, column=0, sticky="w", pady=(4, 0))
+            # Botao que mostra o nome do alvo atual + abre picker
+            self._target_btn_var = tk.StringVar()
+            self._set_target_btn_label(self._var_target_id.get())
+            target_btn = tk.Button(
+                f, textvariable=self._target_btn_var,
+                command=self._open_target_picker,
+                bg=T["card"], fg=T["text"], activebackground=T["card_h"],
+                font=("Segoe UI", 10), relief="flat",
+                padx=12, pady=4, cursor="hand2", anchor="w", width=36,
+            )
+            target_btn.grid(row=0, column=1, columnspan=3, sticky="w", padx=8, pady=2)
 
-            backend = self._var_ai_backend.get() or "ollama"
+            tk.Label(f, text="Captura uma janela uma vez (clica no app que voce quer); "
+                              "o macro abre direto. Funciona com apps, URLs de browser, e janelas em geral.",
+                     bg=T["bg"], fg=T["subtext"], font=("Segoe UI", 8),
+                     wraplength=460, justify="left"
+                     ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(2, 8))
 
-            lbl("Modelo:", 1)
-            _model_suggestions = {
-                "ollama":     ["llama3.2", "llama3.2-vision", "llama3.1",
-                               "mistral", "gemma2", "phi3", "qwen2.5"],
-                "openai":     ["gpt-4o-mini", "gpt-4o", "gpt-3.5-turbo"],
-                "openrouter": ["mistralai/mistral-7b-instruct", "google/gemma-7b-it",
-                               "meta-llama/llama-3-8b-instruct"],
-                "groq":       ["llama3-8b-8192", "llama3-70b-8192", "mixtral-8x7b-32768"],
-                "custom":     [],
-            }
-            if not self._var_ai_model.get():
-                _defaults = {"ollama": "llama3.2", "openai": "gpt-4o-mini",
-                             "openrouter": "mistralai/mistral-7b-instruct",
-                             "groq": "llama3-8b-8192", "custom": ""}
-                self._var_ai_model.set(_defaults.get(backend, ""))
-            model_combo = ttk.Combobox(f, textvariable=self._var_ai_model,
-                         values=_model_suggestions.get(backend, []),
-                         width=26, font=("Consolas", 10))
-            model_combo.grid(row=1, column=1, sticky="w")
-
-            # Botão 🔍 detecta modelos Ollama instalados
-            def _detect_ollama_models():
-                if (self._var_ai_backend.get() or "ollama") != "ollama":
-                    return
-                from core.ai_client import list_ollama_models
-                models = list_ollama_models(self._var_ai_base_url.get())
-                if models:
-                    model_combo["values"] = models
-                    if self._var_ai_model.get() not in models:
-                        self._var_ai_model.set(models[0])
-            self._btn(f, "🔍", _detect_ollama_models, T["card"], fg=T["text"],
-                       padx=4, pady=2).grid(row=1, column=2, sticky="w", padx=(4, 0))
-
-            lbl("Prompt:", 2)
-            prompt_text = tk.Text(f, height=5, width=44, bg=T["card"], fg=T["text"],
-                                  insertbackground=T["text"], font=("Consolas", 10),
-                                  relief="flat", padx=6, pady=4, wrap="word")
-            prompt_text.grid(row=2, column=1, columnspan=3, sticky="we", pady=2)
-            if self._var_ai_prompt_text.get():
-                prompt_text.insert("1.0", self._var_ai_prompt_text.get())
-            self._ai_prompt_widget = prompt_text
-            tk.Label(f, text='Aceita {variavel}. Ex: "Traduza pro ingles: {texto}"',
+            lbl("Aguardar janela aparecer (s):", 2)
+            tk.Spinbox(f, textvariable=self._var_target_wait, from_=1, to=60,
+                       width=5, bg=T["card"], fg=T["text"], relief="flat",
+                       font=("Consolas", 10)).grid(row=2, column=1, sticky="w")
+            tk.Label(f, text="Tempo max ate desistir caso a janela nao apareca apos lancar.",
                      bg=T["bg"], fg=T["subtext"], font=("Segoe UI", 8)
                      ).grid(row=3, column=1, columnspan=3, sticky="w")
 
-            lbl("Salvar resposta em var:", 4)
-            tk.Entry(f, textvariable=self._var_var_name, width=20, bg=T["card"],
-                     fg=T["text"], insertbackground=T["text"], font=("Consolas", 11),
-                     relief="flat", bd=4).grid(row=4, column=1, sticky="w")
-
-            # ── VISION (multimodal): captura região da tela e envia como imagem ──
-            tk.Checkbutton(f, text="👁 Incluir screenshot de uma regiao da tela (vision)",
-                           variable=self._var_ai_vision_enabled,
-                           command=self._refresh_fields,
-                           bg=T["bg"], fg=T["text"], selectcolor=T.get("sel", "#7a1a1a"),
-                           activebackground=T["bg"], font=("Segoe UI", 9)
-                           ).grid(row=4, column=2, columnspan=2, sticky="w", padx=(20, 0))
-
-            if self._var_ai_vision_enabled.get():
-                # Reusa _capture_ocr_region (já existe) — preenche x/y/ocr_w/ocr_h
-                self._btn(f, "📐 Selecionar Regiao", self._capture_ocr_region,
-                           T["accent2"], padx=8, pady=3
-                           ).grid(row=4, column=4, sticky="w", padx=(8, 0))
-                _region_label = "Regiao: "
-                if (self._var_x.get() and self._var_y.get()
-                        and self._var_ocr_w.get() and self._var_ocr_h.get()):
-                    _region_label += (f"({self._var_x.get()},{self._var_y.get()}) "
-                                       f"{self._var_ocr_w.get()}x{self._var_ocr_h.get()}")
-                else:
-                    _region_label += "(nao definida)"
-                tk.Label(f, text=_region_label,
-                         bg=T["bg"], fg=T["subtext"], font=("Segoe UI", 8)
-                         ).grid(row=4, column=5, sticky="w", padx=(6, 0))
-                tk.Label(f, text="Use modelo com suporte a vision: "
-                                  "llama3.2-vision (Ollama) ou gpt-4o-mini (OpenAI).",
-                         bg=T["bg"], fg=T["accent2"], font=("Segoe UI", 8, "italic"),
-                         wraplength=460, justify="left"
-                         ).grid(row=4, column=1, columnspan=5, sticky="w",
-                                 padx=(0, 0), pady=(22, 0))
-
-            tk.Checkbutton(f, text="🔧 Avancado (system prompt, temperatura, API key, URL base)",
-                           variable=self._var_ai_show_advanced,
-                           command=self._refresh_fields,
-                           bg=T["bg"], fg=T["text"], selectcolor=T.get("sel", "#7a1a1a"),
-                           activebackground=T["bg"], font=("Segoe UI", 9)
-                           ).grid(row=5, column=0, columnspan=4, sticky="w", pady=(8, 4))
-
-            if self._var_ai_show_advanced.get():
-                lbl("System prompt:", 6)
-                sys_text = tk.Text(f, height=3, width=44, bg=T["card"], fg=T["text"],
-                                   insertbackground=T["text"], font=("Consolas", 10),
-                                   relief="flat", padx=6, pady=4, wrap="word")
-                sys_text.grid(row=6, column=1, columnspan=3, sticky="we", pady=2)
-                if self._var_ai_system_prompt.get():
-                    sys_text.insert("1.0", self._var_ai_system_prompt.get())
-                self._ai_system_widget = sys_text
-                tk.Label(f, text='Ex: "Responda sempre em portugues em no maximo 1 frase."',
-                         bg=T["bg"], fg=T["subtext"], font=("Segoe UI", 8)
-                         ).grid(row=7, column=1, columnspan=3, sticky="w")
-
-                lbl("Temperatura:", 8)
-                tk.Spinbox(f, textvariable=self._var_ai_temperature, from_=0.0, to=2.0,
-                           increment=0.1, width=5, bg=T["card"], fg=T["text"],
-                           relief="flat", font=("Consolas", 10), format="%.1f"
-                           ).grid(row=8, column=1, sticky="w")
-                tk.Label(f, text="0=determinístico  1=criativo  (Ollama ignora este campo)",
-                         bg=T["bg"], fg=T["subtext"], font=("Segoe UI", 8)
-                         ).grid(row=8, column=2, columnspan=2, sticky="w", padx=8)
-
-                if backend != "ollama":
-                    lbl("API Key:", 9)
-                    tk.Entry(f, textvariable=self._var_ai_api_key, width=38,
-                             bg=T["card"], fg=T["text"], insertbackground=T["text"],
-                             font=("Consolas", 10), relief="flat", bd=4, show="•"
-                             ).grid(row=9, column=1, columnspan=2, sticky="w")
-                    tk.Label(f, text="Salva em texto plano no slot/arquivo. Nao e password manager.",
-                             bg=T["bg"], fg=T["subtext"], font=("Segoe UI", 8)
-                             ).grid(row=10, column=1, columnspan=3, sticky="w")
-
-                if backend in ("ollama", "custom"):
-                    lbl("URL base:", 11)
-                    tk.Entry(f, textvariable=self._var_ai_base_url, width=38,
-                             bg=T["card"], fg=T["text"], insertbackground=T["text"],
-                             font=("Consolas", 10), relief="flat", bd=4
-                             ).grid(row=11, column=1, columnspan=2, sticky="w")
-                    _placeholder = ("http://localhost:11434" if backend == "ollama"
-                                    else "https://sua-api.com/v1")
-                    tk.Label(f, text=f"Padrao: {_placeholder}",
-                             bg=T["bg"], fg=T["subtext"], font=("Segoe UI", 8)
-                             ).grid(row=12, column=1, columnspan=3, sticky="w")
-
-                lbl("Timeout (s):", 13)
-                tk.Spinbox(f, textvariable=self._var_ai_timeout, from_=5, to=300,
-                           width=5, bg=T["card"], fg=T["text"], relief="flat",
-                           font=("Consolas", 10)).grid(row=13, column=1, sticky="w")
-
-            lbl("Delay pre-step (ms):", 15)
-            entry(self._var_delay, 15)
+            lbl("Delay pre-step (ms):", 5)
+            entry(self._var_delay, 5)
             return
 
         if action == "fishing_pd_track":
@@ -2362,37 +2272,15 @@ class StepDialog(tk.Toplevel):
             ocr_h = max(0, _int(self._var_ocr_h))
             image_timeout_ms = max(1000, _int(self._var_img_timeout, 60000))
 
-        # ai_prompt — backend/model/prompts/temperature/key/url/timeout/vision
-        ai_backend         = "ollama"
-        ai_model           = ""
-        ai_prompt_text     = ""
-        ai_system_prompt   = ""
-        ai_temperature     = 0.7
-        ai_base_url        = ""
-        ai_api_key         = ""
-        ai_timeout_s       = 30
-        ai_vision_enabled  = False
-        if action == "ai_prompt":
-            ai_backend   = self._var_ai_backend.get() or "ollama"
-            ai_model     = self._var_ai_model.get().strip()
-            ai_prompt_text = (self._ai_prompt_widget.get("1.0", "end-1c")
-                              if self._ai_prompt_widget else self._var_ai_prompt_text.get())
-            ai_system_prompt = (self._ai_system_widget.get("1.0", "end-1c")
-                                if self._ai_system_widget else self._var_ai_system_prompt.get())
+        # open_target — id + segundos de wait
+        target_id = ""
+        target_wait_s = 8
+        if action == "open_target":
+            target_id = self._var_target_id.get().strip()
             try:
-                ai_temperature = max(0.0, min(2.0, float(self._var_ai_temperature.get() or "0.7")))
+                target_wait_s = max(1, int(self._var_target_wait.get() or 8))
             except ValueError:
-                ai_temperature = 0.7
-            ai_base_url  = self._var_ai_base_url.get().strip()
-            ai_api_key   = self._var_ai_api_key.get()
-            ai_timeout_s = max(5, _int(self._var_ai_timeout, 30))
-            ai_vision_enabled = bool(self._var_ai_vision_enabled.get())
-            var_name     = self._var_var_name.get().strip()
-            # Vision: x/y/ocr_w/ocr_h vêm das vars compartilhadas (já populadas
-            # via _capture_ocr_region quando usuário arrasta a região)
-            if ai_vision_enabled:
-                ocr_w = max(0, _int(self._var_ocr_w))
-                ocr_h = max(0, _int(self._var_ocr_h))
+                target_wait_s = 8
 
         # http_request — URL/método/body/headers/auth/timeout + var_name pra resposta
         http_url = ""
@@ -2475,15 +2363,6 @@ class StepDialog(tk.Toplevel):
             http_auth_value=http_auth_value,
             http_timeout_s=http_timeout_s,
             http_save_status_var=http_save_status_var,
-            ai_backend=ai_backend,
-            ai_model=ai_model,
-            ai_prompt_text=ai_prompt_text,
-            ai_system_prompt=ai_system_prompt,
-            ai_temperature=ai_temperature,
-            ai_base_url=ai_base_url,
-            ai_api_key=ai_api_key,
-            ai_timeout_s=ai_timeout_s,
-            ai_vision_enabled=ai_vision_enabled,
             fish_player_color=fish_player_color,
             fish_target_color=fish_target_color,
             fish_kp=fish_kp,
@@ -2494,6 +2373,8 @@ class StepDialog(tk.Toplevel):
             fish_fps=fish_fps,
             delay_ms_min=delay_ms_min,
             delay_ms_max=delay_ms_max,
+            target_id=target_id,
+            target_wait_s=target_wait_s,
         )
         self.destroy()
 
