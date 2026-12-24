@@ -95,6 +95,10 @@ def _number_from_ocr(text: str) -> int | float:
     return int(value) if value.is_integer() else value
 
 
+_NO_TESSERACT = "Falta o Tesseract: o macro não consegue ler textos da tela."
+_WINDOW_CLOSED = "A janela escolhida foi fechada."
+
+
 class _WorkerLoop:
     """Base dos loops em thread: cada start() cria uma execução independente.
 
@@ -201,6 +205,7 @@ class ClickLoop(_WorkerLoop):
         self.on_overlay_update: Callable[[int | None, int | None], None] | None = None
         self.on_stop: Callable[[], None] | None = None
         self.on_play_sound: Callable[[], None] | None = None
+        self.on_warning: Callable[[str], None] | None = None
 
     def configure(
         self, *,
@@ -225,6 +230,7 @@ class ClickLoop(_WorkerLoop):
         on_overlay_update: Callable[[int | None, int | None], None] | None = None,
         on_stop: Callable[[], None] | None = None,
         on_play_sound: Callable[[], None] | None = None,
+        on_warning: Callable[[str], None] | None = None,
     ) -> None:
         """Configura parâmetros do loop. Chame antes de start()."""
         self._cfg = {
@@ -250,6 +256,7 @@ class ClickLoop(_WorkerLoop):
         self.on_overlay_update = on_overlay_update
         self.on_stop          = on_stop
         self.on_play_sound    = on_play_sound
+        self.on_warning       = on_warning
 
     def start(self) -> None:
         """Inicia o loop em daemon thread."""
@@ -272,6 +279,7 @@ class ClickLoop(_WorkerLoop):
         if cfg["rep_mode"] == "count":
             limit = max(1, cfg["rep_count"])
         count = 0
+        next_at = time.perf_counter()
 
         while self._running:
             if limit is not None and count >= limit:
@@ -340,6 +348,10 @@ class ClickLoop(_WorkerLoop):
 
                 # Executar clique — janela específica usa PostMessage; senão SendInput direto
                 hwnd = cfg["target_hwnd"]
+                if hwnd and self._driver.window_exists(hwnd) is False:
+                    if self.on_warning:
+                        self.on_warning(_WINDOW_CLOSED)
+                    break
                 if hwnd and cx is not None:
                     self._driver.perform_click_to_hwnd(
                         hwnd, cx, cy,
@@ -366,9 +378,13 @@ class ClickLoop(_WorkerLoop):
                     self.on_play_sound()
 
             count += 1
-            sleep_s = (actual_ms + extra_ms) / 1000
-            if sleep_s > 0:
-                self._sleep(sleep_s)
+            # Conta a partir do horário previsto, para o tempo gasto no próprio clique
+            # não se somar ao intervalo. Atrasado, descansa ao menos meio intervalo:
+            # nunca dispara em rajada para compensar.
+            interval_s = (actual_ms + extra_ms) / 1000
+            now = time.perf_counter()
+            next_at = max(next_at + interval_s, now + interval_s / 2)
+            self._sleep(next_at - now)
 
 
 class TypeLoop(_WorkerLoop):
@@ -426,13 +442,13 @@ class TypeLoop(_WorkerLoop):
 
     def _loop(self, cfg: dict, on_stop: Callable[[], None] | None) -> None:
         # O modo colar usa a área de transferência: devolve o que havia nela
-        saved = self._driver.get_clipboard_text() if cfg["paste_mode"] else ""
+        saved = self._driver.save_clipboard() if cfg["paste_mode"] else None
         try:
             self._run_typing(cfg)
         finally:
             if saved:
                 time.sleep(0.15)   # o app ainda pode estar lendo a última colagem
-                self._driver.set_clipboard_text(saved)
+                self._driver.restore_clipboard(saved)
             self._notify_stop(on_stop)
 
     def _run_typing(self, cfg: dict) -> None:
@@ -458,6 +474,7 @@ class TypeLoop(_WorkerLoop):
             max_reps = max(1, cfg["rep_count"])
 
         count = 0
+        last_status = -1.0
 
         while self._running:
             if max_reps is not None and count >= max_reps:
@@ -465,7 +482,10 @@ class TypeLoop(_WorkerLoop):
             self._check_failsafe()
             if not self._running:
                 break
-            if self.on_status:
+            # No máximo 10 avisos por segundo: mais que isso só atrasa a interface
+            now = time.monotonic()
+            if self.on_status and now - last_status >= 0.1:
+                last_status = now
                 if max_reps is not None:
                     self.on_status(f"⌨  Repetição {count + 1}/{max_reps}")
                 else:
@@ -484,6 +504,7 @@ class TypeLoop(_WorkerLoop):
                 if paste_mode:
                     # Não há caracteres para espaçar: o intervalo separa as colagens
                     self._sleep(_rand_interval())
+                self._sleep(0.001)   # com intervalo 0, deixa os outros programas respirarem
             except pyautogui.FailSafeException:
                 break
             except Exception as exc:
@@ -566,6 +587,12 @@ class MacroContext:
         self.stop_conditions: list = []
         self.on_stop_condition: Callable[[str], None] | None = None
         self.last_image_check = 0.0
+        # Avisos já dados nesta execução: cada um sai uma vez só
+        self.on_warning: Callable[[str], None] | None = None
+        self.warned: set[str] = set()
+        # Variáveis "$" que ainda não foram para o disco
+        self.unsaved: dict[str, object] = {}
+        self.last_save = float("-inf")
 
 
 class SequentialRunner(_WorkerLoop):
@@ -600,6 +627,7 @@ class SequentialRunner(_WorkerLoop):
         on_variable_change: Callable[[str, object], None] | None = None,
         stop_conditions: list | None = None,
         on_stop_condition: Callable[[str], None] | None = None,
+        on_warning: Callable[[str], None] | None = None,
     ) -> None:
         # Reset estado de pausa: se uma execução anterior foi interrompida
         # com _paused=True (ex: app fechado durante pause), sem isso a nova
@@ -609,7 +637,7 @@ class SequentialRunner(_WorkerLoop):
         self._on_variable_change = on_variable_change
         self._launch(self._run, steps, repeat_count, loop_delay_ms, on_step, on_stop,
                      target_hwnd, speed, step_event,
-                     stop_conditions or [], on_stop_condition)
+                     stop_conditions or [], on_stop_condition, on_warning)
 
     def stop(self) -> None:
         self._halt()
@@ -647,12 +675,15 @@ class SequentialRunner(_WorkerLoop):
         step_event: threading.Event | None = None,
         stop_conditions: list | None = None,
         on_stop_condition: Callable[[str], None] | None = None,
+        on_warning: Callable[[str], None] | None = None,
     ) -> None:
         loops = 0
         spd = max(0.1, speed)
         ctx = MacroContext()
         ctx.stop_conditions = stop_conditions or []
         ctx.on_stop_condition = on_stop_condition
+        ctx.on_warning = on_warning
+        self._local.ctx = ctx
         self._local.on_stop_condition = on_stop_condition
         # Mínimo de 1ms entre loops — sem isso, macros muito rápidos em jogos
         # (Roblox em particular) saturam o input queue e travam a janela.
@@ -676,9 +707,9 @@ class SequentialRunner(_WorkerLoop):
             if on_stop_condition and self._cancel is self._local.cancel:
                 on_stop_condition(str(exc) or type(exc).__name__)
         finally:
-            # Interrompido no meio: não deixa tecla ou botão preso no Windows
-            if not self._running:
-                self._release_held(ctx)
+            # Tecla ou botão que o macro segurou não pode ficar preso no Windows
+            self._release_held(ctx)
+            self._save_variables(ctx, now=True)
             self._end_run()
             self._notify_stop(on_stop)
 
@@ -693,6 +724,26 @@ class SequentialRunner(_WorkerLoop):
                 self._driver.perform_mouse_up(button=button)
             except Exception:
                 pass
+
+    def _press_held(self, ctx: MacroContext) -> None:
+        """Volta a segurar, depois da pausa, o que _release_held soltou."""
+        for key in ctx.held_keys:
+            self._driver.perform_key_down(key)
+        for button in ctx.held_buttons:
+            self._driver.perform_mouse_down(button=button)
+
+    def _warn(self, ctx: MacroContext, text: str) -> None:
+        """Conta ao usuário o que falhou sem parar o macro, uma vez por execução."""
+        if text not in ctx.warned:
+            ctx.warned.add(text)
+            if ctx.on_warning:
+                ctx.on_warning(text)
+
+    def _warn_if_missing(self, ctx: MacroContext, installed: Callable[[], bool], text: str) -> None:
+        """Avisa se falta um programa. Confere uma vez por execução, porque é lento."""
+        if text not in ctx.warned and installed() is False:
+            self._warn(ctx, text)
+        ctx.warned.add(text)
 
     def _run_steps(
         self,
@@ -710,28 +761,29 @@ class SequentialRunner(_WorkerLoop):
             self._hold_while_paused()
             self._check_failsafe()
             self._apply_stop_conditions(ctx)
+            self._save_variables(ctx)
             if not self._running:
                 break
 
             step = steps[i]
+            is_skipping = any(s in ("skip", "skip_nested") for s in ctx.branch_stack)
+            if on_step and not is_skipping:
+                on_step(i)
             # Para wait, delay_ms É o tempo de espera; para os demais é pré-delay
             if step.action == "wait":
                 # wait também respeita branch (não dorme se está pulando)
-                is_skipping = any(s in ("skip", "skip_nested") for s in ctx.branch_stack)
                 if not is_skipping:
                     # Se max>0 e min<=max, sorteia delay aleatorio entre eles
                     # (min pode ser 0 — "entre 0 e 100ms" e padrao util)
                     wait_ms = step.delay_ms
                     if (step.delay_ms_max and step.delay_ms_max > 0
                             and step.delay_ms_max >= max(0, step.delay_ms_min or 0)):
-                        import random
                         wait_ms = random.randint(max(0, step.delay_ms_min or 0),
                                                   step.delay_ms_max)
                     self._wait(wait_ms / spd / 1000, ctx)
                 skip = 0
             else:
                 # Pré-delay só se NÃO estamos pulando (se/else/endif sempre processam)
-                is_skipping = any(s in ("skip", "skip_nested") for s in ctx.branch_stack)
                 if step.delay_ms > 0 and not is_skipping and step.action not in ("if", "else", "endif"):
                     self._wait(step.delay_ms / spd / 1000, ctx)
                 if not self._running:
@@ -745,24 +797,47 @@ class SequentialRunner(_WorkerLoop):
                     break
                 except Exception as exc:
                     raise _StepError(f"erro na ação {i + 1} ({step.action}): {exc}") from exc
-            if on_step:
-                on_step(i)
             # Step-by-step debug: aguarda sinal da UI para avançar
             if step_event is not None and self._running:
-                step_event.wait()
+                while not step_event.wait(0.1) and self._running:
+                    self._check_failsafe()
                 step_event.clear()
                 if not self._running:
                     break
+            self._jump(steps[i + 1:i + 1 + skip], ctx)
             i += 1 + skip
+
+    @staticmethod
+    def _jump(skipped: list, ctx: MacroContext) -> None:
+        """Mantém a conta dos blocos "se" ao pular passos.
+
+        Pular um "senão" ou "fim do se" sem isto deixaria os dois lados rodarem.
+        """
+        opened = 0   # blocos que começam dentro do trecho pulado
+        for step in skipped:
+            if step.action == "if":
+                opened += 1
+                ctx.branch_stack.append("exec")
+            elif step.action == "else" and not opened and ctx.branch_stack:
+                ctx.branch_stack[-1] = "skip"
+            elif step.action == "endif" and ctx.branch_stack:
+                opened = max(0, opened - 1)
+                ctx.branch_stack.pop()
 
     def _hold_while_paused(self) -> float:
         """Espera enquanto o macro estiver pausado. Retorna os segundos parados."""
         if not self._paused:
             return 0.0
         begin = time.monotonic()
+        # Uma tecla presa atrapalharia quem pausou justamente para usar o computador
+        ctx = getattr(self._local, "ctx", None)
+        if ctx:
+            self._release_held(ctx)
         with self._pause_cond:
             while self._paused and self._running:
                 self._pause_cond.wait(timeout=0.1)
+        if ctx and self._running:
+            self._press_held(ctx)
         return time.monotonic() - begin
 
     def _wait(self, seconds: float, ctx: MacroContext) -> None:
@@ -777,14 +852,18 @@ class SequentialRunner(_WorkerLoop):
             if remaining <= 0:
                 return
             self._sleep(min(0.1, remaining))
+            self._save_variables(ctx)
             if remaining > 0.1:
                 self._apply_stop_conditions(ctx)
 
-    def _apply_stop_conditions(self, ctx: MacroContext) -> None:
-        """Encerra o macro se alguma condição de parada disparou."""
+    def _apply_stop_conditions(self, ctx: MacroContext, images: bool = True) -> None:
+        """Encerra o macro se alguma condição de parada disparou.
+
+        images=False deixa de fora as de imagem, que são lentas.
+        """
         if not ctx.stop_conditions or not self._running:
             return
-        triggered = self._check_stop_conditions(ctx.stop_conditions, ctx)
+        triggered = self._check_stop_conditions(ctx.stop_conditions, ctx, images)
         if triggered is None:
             return
         if ctx.on_stop_condition and self._cancel is self._local.cancel:
@@ -794,34 +873,83 @@ class SequentialRunner(_WorkerLoop):
                 pass
         self._end_run()
 
-    def _wait_for_image(self, step) -> tuple[int, int, int, int] | None:
-        """Procura a imagem até image_timeout_ms, respondendo ao Stop na hora."""
-        deadline = time.monotonic() + max(0, step.image_timeout_ms) / 1000
+    def _poll(self, ctx: MacroContext, timeout_ms: int, check: Callable[[], object],
+              every: float, images: bool = True):
+        """Repete check() até dar um valor verdadeiro. None se o tempo acabar ou o macro parar.
+
+        Respeita a pausa, sem contar o tempo pausado, e as condições de parada.
+        O prazo é em tempo real, mesmo com o macro acelerado: o jogo ou o site do
+        outro lado não fica mais rápido.
+        """
+        deadline = time.monotonic() + max(0, timeout_ms) / 1000
         while self._running:
-            found = self._driver.find_image_on_screen(
-                step.image_data, threshold=step.image_threshold)
-            if found or time.monotonic() >= deadline:
-                return found
-            self._sleep(0.1)
+            deadline += self._hold_while_paused()
+            self._apply_stop_conditions(ctx, images)
+            if not self._running:
+                return None
+            result = check()
+            if self._paused:
+                continue   # pausado durante a busca: confere de novo ao voltar
+            if result:
+                return result if self._running else None
+            if time.monotonic() >= deadline:
+                return None
+            self._sleep(every)
         return None
 
-    def _resolve_var_value(self, value: str, ctx: MacroContext) -> str:
-        """Substitui {nome} e {$nome} pelos valores das variáveis."""
+    def _find_image(self, step, ctx: MacroContext) -> tuple[int, int, int, int] | None:
+        found = self._driver.find_image_on_screen(step.image_data, threshold=step.image_threshold or 0.9)
+        if found:
+            ctx.last_match = found
+        else:
+            self._warn_if_missing(ctx, self._driver.has_opencv,
+                                  "Falta o OpenCV: o macro não consegue achar imagens.")
+        return found
+
+    def _point(self, step, target_hwnd: int, second: bool = False) -> tuple[int | None, int | None]:
+        """Ponto do passo na tela. Com janela-alvo, acompanha a posição dela."""
+        x, y, rel_x, rel_y = ((step.x2, step.y2, step.rel_x2, step.rel_y2) if second else
+                              (step.x, step.y, step.rel_x, step.rel_y))
+        if target_hwnd and rel_x is not None and rel_y is not None:
+            rect = self._driver.get_window_rect(target_hwnd)
+            if rect:
+                left, top, w, h = rect
+                return int(left + rel_x * w), int(top + rel_y * h)
+        return x, y
+
+    def _resolve_var_value(self, value: str, ctx: MacroContext, keep_keys: bool = False,
+                           escape: Callable[[str], str] = str) -> str:
+        """Substitui {nome} e {$nome} pelos valores das variáveis.
+
+        keep_keys: preserva {ENTER}, {TAB} e outras teclas que não sejam variáveis.
+        escape: aplicado a cada valor antes de entrar no texto.
+        """
         if not value or "{" not in value:
             return value
         def repl(m: "re.Match") -> str:
-            v = ctx.variables.get(m.group(1), "")
-            return str(v)
+            if keep_keys and m.group(1) not in ctx.variables and m.group(0).upper() in _KEY_TOKEN_MAP:
+                return m.group(0)
+            return escape(str(ctx.variables.get(m.group(1), "")))
         return re.sub(r"\{(\$?\w+)\}", repl, value)
+
+    def _save_variables(self, ctx: MacroContext, now: bool = False) -> None:
+        """Grava as variáveis "$" no máximo uma vez por segundo, e ao terminar.
+
+        Um contador em um macro rápido gravaria o arquivo centenas de vezes por segundo.
+        """
+        if not ctx.unsaved or not now and time.monotonic() - ctx.last_save < 1.0:
+            return
+        from core.persistent_vars import save_many
+        if save_many(ctx.unsaved):
+            ctx.unsaved = {}
+        ctx.last_save = time.monotonic()
 
     def _notify_var(self, name: str, value: object) -> None:
         # Persiste em disco se a var e $-prefixada (convencao de persistencia)
         if name and name.startswith("$"):
-            try:
-                from core.persistent_vars import save_one
-                save_one(name, value)
-            except Exception:
-                pass
+            ctx = self._local.ctx
+            ctx.unsaved[name] = value
+            self._save_variables(ctx)
         if self._on_variable_change:
             try:
                 self._on_variable_change(name, value)
@@ -840,12 +968,21 @@ class SequentialRunner(_WorkerLoop):
                           target_hwnd: int) -> None:
         """Dispara clique respeitando janela-alvo: PostMessage se setada, senão SendInput."""
         if target_hwnd:
+            if self._driver.window_exists(target_hwnd) is False:
+                self._warn(self._local.ctx, _WINDOW_CLOSED)
             if x is None or y is None:      # clique "onde o cursor estiver"
                 x, y = self._driver.get_position()
             self._driver.perform_click_to_hwnd(
                 target_hwnd, x, y, button=button, double=double)
         else:
             self._driver.perform_click(x, y, button=button, double=double)
+
+    def _click_box(self, box: tuple[int, int, int, int], times: int, target_hwnd: int) -> None:
+        """Clica no centro de uma área encontrada na tela."""
+        left, top, w, h = box
+        for _ in range(times):
+            if self._running:
+                self._click_via_target(left + w // 2, top + h // 2, "left", False, target_hwnd)
 
     def _compare(self, left, right, op: str) -> bool:
         """Compara dois valores. Tenta numérico, fallback pra string."""
@@ -881,23 +1018,19 @@ class SequentialRunner(_WorkerLoop):
             # `if image present` é snapshot — queremos saber se a imagem está
             # AGORA na tela, não esperar até `image_timeout_ms` ela aparecer.
             # Pra esperar, o usuário usa wait_image antes do if.
-            found = self._driver.find_image_on_screen(
-                step.image_data,
-                threshold=step.image_threshold or 0.9,
-                timeout_ms=0,
-            )
-            if found:
-                ctx.last_match = found
+            found = self._find_image(step, ctx)
             present = found is not None
             return present if (step.cond_op or "present") == "present" else (not present)
         if cond_type == "pixel":
-            if step.color_rgb and len(step.color_rgb) == 3 and step.x is not None and step.y is not None:
-                matched = self._pixel_matches(step.x, step.y, step.color_rgb,
+            x, y = self._point(step, target_hwnd)
+            if step.color_rgb and len(step.color_rgb) == 3 and x is not None and y is not None:
+                matched = self._pixel_matches(x, y, step.color_rgb,
                                               step.color_tolerance)
                 return matched if (step.cond_op or "match") == "match" else (not matched)
         return False
 
-    def _check_stop_conditions(self, stop_conditions: list, ctx: MacroContext) -> str | None:
+    def _check_stop_conditions(self, stop_conditions: list, ctx: MacroContext,
+                               images: bool = True) -> str | None:
         """Itera stop conditions. Retorna label da primeira que disparar, ou None.
 
         Stop conditions de IMAGEM são caras (locateOnScreen + OpenCV) — checadas
@@ -906,7 +1039,7 @@ class SequentialRunner(_WorkerLoop):
         """
         now = time.monotonic()
         # Throttle só nas conditions de imagem; primeira chamada sempre roda.
-        do_image = (now - ctx.last_image_check) >= 0.25
+        do_image = images and (now - ctx.last_image_check) >= 0.25
         for sc in stop_conditions:
             if not getattr(sc, "enabled", True):
                 continue
@@ -960,13 +1093,7 @@ class SequentialRunner(_WorkerLoop):
             return 0
 
         # Resolver coordenadas relativas → absolutas quando janela-alvo disponível
-        x, y = step.x, step.y
-        if target_hwnd and step.rel_x is not None and step.rel_y is not None:
-            rect = self._driver.get_window_rect(target_hwnd)
-            if rect:
-                left, top, w, h = rect
-                x = int(left + step.rel_x * w)
-                y = int(top  + step.rel_y * h)
+        x, y = self._point(step, target_hwnd)
 
         if action in ("click", "double_click", "right_click"):
             double = (action == "double_click")
@@ -994,7 +1121,7 @@ class SequentialRunner(_WorkerLoop):
                 ctx.held_keys.discard(step.key)
         elif action == "type":
             if step.text:
-                resolved = self._resolve_var_value(step.text, ctx)
+                resolved = self._resolve_var_value(step.text, ctx, keep_keys=True)
                 tokens = _parse_type_tokens(resolved)
                 # Texto longo PURO (sem tokens especiais) → paste mode:
                 # instantâneo, evita auto-format de WhatsApp/Discord engasgar.
@@ -1014,76 +1141,48 @@ class SequentialRunner(_WorkerLoop):
                 self._driver.perform_scroll(
                     x, y, dy=step.scroll_dy,
                     smooth=getattr(step, "scroll_smooth", False),
+                    keep_going=lambda: self._running,
                 )
         elif action == "drag":
-            if x is not None and y is not None and step.x2 is not None and step.y2 is not None:
-                x2, y2 = step.x2, step.y2
-                # Coords relativas → absolutas quando há janela-alvo
-                if target_hwnd and step.rel_x2 is not None and step.rel_y2 is not None:
-                    rect = self._driver.get_window_rect(target_hwnd)
-                    if rect:
-                        left, top, w, h = rect
-                        x2 = int(left + step.rel_x2 * w)
-                        y2 = int(top  + step.rel_y2 * h)
+            x2, y2 = self._point(step, target_hwnd, second=True)
+            if None not in (x, y, x2, y2):
                 self._driver.perform_drag(
                     x, y, x2, y2,
-                    duration_ms=max(50, step.drag_duration_ms),
+                    duration_ms=max(50, int(step.drag_duration_ms / spd)),
                     button=step.button,
+                    keep_going=lambda: self._running,
                 )
         elif action == "wait_image":
             if step.image_data:
-                # monotonic: imune a mudanças do relógio do sistema (NTP/DST)
-                deadline = time.monotonic() + (step.image_timeout_ms or 5000) / 1000 / spd
                 want_present = (step.image_wait_for or "present") == "present"
-                while self._running and time.monotonic() < deadline:
-                    # wait_image pode rodar por 30s+: respeita pausa (sem contar o
-                    # tempo pausado no timeout) e condições de parada
-                    deadline += self._hold_while_paused()
-                    self._apply_stop_conditions(ctx)
-                    if not self._running:
-                        break
-                    found = self._driver.find_image_on_screen(
-                        step.image_data, step.image_threshold,
-                    )
-                    present = found is not None
-                    if present == want_present:
-                        if found:
-                            ctx.last_match = found
-                        break
-                    # 200ms = ~5 OpenCV matches/s, suficiente pra UX e metade
-                    # do custo de CPU vs polling 100ms anterior
-                    self._sleep(0.2)
+                # 200ms = ~5 buscas por segundo: suficiente e leve para a CPU
+                self._poll(ctx, step.image_timeout_ms or 5000,
+                           lambda: (self._find_image(step, ctx) is not None) == want_present, 0.2)
         elif action == "wait_pixel":
             # Polling rápido de UM pixel via GDI (~0.1ms/chamada). A 200Hz
             # (5ms entre samples) a janela de reação é <10ms — suficiente
-            # pra skill checks de Roblox (janela típica 50-150ms).
-            # Reusa campos color_rgb/color_tolerance (do pixel_check) +
-            # image_timeout_ms/image_wait_for/image_skip_steps (do wait_image).
+            # pra skill checks de Roblox (janela típica 50-150ms). Por isso as
+            # condições de parada por imagem ficam de fora durante esta espera.
             if (step.color_rgb and len(step.color_rgb) == 3
                     and x is not None and y is not None):
-                deadline = time.monotonic() + (step.image_timeout_ms or 5000) / 1000 / spd
                 want_match = (step.image_wait_for or "present") == "present"
-                matched = False
-                while self._running and time.monotonic() < deadline:
-                    # O tempo pausado não conta no timeout
-                    deadline += self._hold_while_paused()
-                    if not self._running:
-                        break
-                    is_match = self._pixel_matches(x, y, step.color_rgb,
-                                                   step.color_tolerance)
-                    if is_match == want_match:
-                        matched = True
-                        break
-                    self._sleep(0.005)  # 5ms = 200Hz polling
+                matched = self._poll(
+                    ctx, step.image_timeout_ms or 5000,
+                    lambda: self._pixel_matches(x, y, step.color_rgb, step.color_tolerance) == want_match,
+                    0.005, images=False)
                 if not matched:
-                    # Timeout sem match — pula N steps (igual image_click/wait_image)
+                    # Timeout sem match — pula N steps (igual image_click)
                     return step.image_skip_steps
         elif action == "call_macro":
             target = self._resolve_macro_target(step.call_target_kind, step.call_target)
             if target is None:
-                return 0  # macro não encontrado — silenciosamente continua
+                name = (f"o perfil {step.call_target}" if step.call_target_kind == "slot"
+                        else os.path.basename(step.call_target or "") or "o arquivo")
+                self._warn(ctx, f"O macro chamado não foi encontrado: {name}.")
+                return 0
             if target in ctx.call_stack:
-                return 0  # ciclo detectado — silenciosamente skip
+                self._warn(ctx, "Um macro chama a si mesmo. Essa chamada foi pulada.")
+                return 0
             ctx.call_stack.add(target)
             # Isola branch_stack: sub-macro tem seu próprio espaço de if/else,
             # se ele tem if mal-balanceado não contamina o macro chamador.
@@ -1091,6 +1190,8 @@ class SequentialRunner(_WorkerLoop):
             ctx.branch_stack = []
             try:
                 sub_steps = self._load_macro_steps(target)
+                if not sub_steps:
+                    self._warn(ctx, f"O macro chamado não tem passos: {os.path.basename(target)}.")
                 # Reutiliza o mesmo ctx: variáveis compartilhadas entre macros
                 self._run_steps(sub_steps, ctx, target_hwnd, spd)
             finally:
@@ -1112,19 +1213,13 @@ class SequentialRunner(_WorkerLoop):
                 return step.skip_steps if should_skip else 0
         elif action == "image_click":
             if step.image_data:
-                # Usa o helper centralizado do driver — diagnostica opencv ausente
-                # com erro claro em vez de silenciosamente "não achar" a imagem
-                found_box = self._wait_for_image(step)
+                found_box = self._poll(ctx, step.image_timeout_ms,
+                                       lambda: self._find_image(step, ctx), 0.1)
                 if not self._running:
                     return 0
-                if found_box:
-                    left, top, w, h = found_box
-                    cx = left + w // 2
-                    cy = top + h // 2
-                    ctx.last_match = found_box
-                    self._click_via_target(cx, cy, "left", False, target_hwnd)
-                else:
+                if not found_box:
                     return step.image_skip_steps
+                self._click_box(found_box, n, target_hwnd)
         elif action == "click_text":
             if step.text_to_find:
                 region = None
@@ -1138,18 +1233,17 @@ class SequentialRunner(_WorkerLoop):
                     case_sensitive=step.text_case_sensitive,
                     lang=step.ocr_lang or "eng",
                 )
-                if found_box:
-                    left, top, w, h = found_box
-                    cx = left + w // 2
-                    cy = top + h // 2
-                    ctx.last_match = found_box
-                    self._click_via_target(cx, cy, "left", False, target_hwnd)
-                else:
+                if not found_box:
+                    self._warn_if_missing(ctx, self._driver.has_tesseract, _NO_TESSERACT)
                     return step.text_skip_steps
+                ctx.last_match = found_box
+                self._click_box(found_box, n, target_hwnd)
         elif action == "ocr_read":
             if step.ocr_w > 0 and step.ocr_h > 0 and x is not None and y is not None and step.ocr_var:
                 img = self._driver.capture_region(x, y, step.ocr_w, step.ocr_h)
                 text = self._driver.run_ocr(img, step.ocr_lang or "eng", step.ocr_whitelist)
+                if not text:
+                    self._warn_if_missing(ctx, self._driver.has_tesseract, _NO_TESSERACT)
                 ctx.last_ocr_text = text
                 if step.ocr_to_number:
                     ctx.variables[step.ocr_var] = _number_from_ocr(text)
@@ -1167,29 +1261,21 @@ class SequentialRunner(_WorkerLoop):
                 ctx.variables[step.var_name] = text
                 self._notify_var(step.var_name, text)
         elif action == "wait_window":
-            # Polling pelo título da janela até timeout. Pausa cooperativa respeitada.
             if step.window_title:
                 from core.windows import list_visible_windows
-                target = step.window_title.lower()
-                # monotonic: imune a mudanças do relógio do sistema (NTP/DST)
-                deadline = time.monotonic() + (step.window_timeout_ms or 5000) / 1000 / spd
-                while self._running and time.monotonic() < deadline:
-                    # O tempo pausado não conta no timeout
-                    deadline += self._hold_while_paused()
-                    self._apply_stop_conditions(ctx)
-                    if not self._running:
-                        break
+                wanted = step.window_title.lower()
+
+                def is_open() -> bool:
                     try:
-                        windows = list_visible_windows()
+                        return any(wanted in title.lower() for _, title in list_visible_windows())
                     except Exception:
-                        windows = []
-                    if any(target in title.lower() for _, title in windows):
-                        break
-                    self._sleep(0.3)
+                        return False
+
+                self._poll(ctx, step.window_timeout_ms or 5000, is_open, 0.3)
         elif action == "http_request":
             self._do_http_request(step, ctx)
         elif action == "fishing_pd_track":
-            self._do_fishing_pd_track(step, ctx)
+            self._do_fishing_pd_track(step, ctx, x, y)
         elif action == "open_target":
             self._do_open_target(step, ctx)
         elif action == "note":
@@ -1240,7 +1326,7 @@ class SequentialRunner(_WorkerLoop):
         except ImportError:
             return  # requests deveria estar presente (vem com ntfy), mas defensivo
         url = self._resolve_var_value(step.http_url, ctx)
-        body = self._resolve_var_value(step.http_body, ctx) if step.http_body else None
+        body = self._http_body(step.http_body, ctx) if step.http_body else None
         # Parse headers "Key: Value" linha por linha
         headers: dict[str, str] = {}
         for line in (step.http_headers or "").splitlines():
@@ -1281,6 +1367,25 @@ class SequentialRunner(_WorkerLoop):
             if step.http_save_status_var:
                 ctx.variables[step.http_save_status_var] = -1
                 self._notify_var(step.http_save_status_var, -1)
+            else:
+                self._warn(ctx, "Um site chamado pelo macro não respondeu. Confira o endereço e a internet.")
+
+    def _http_body(self, template: str, ctx: MacroContext) -> str:
+        """Conteúdo com as variáveis no lugar.
+
+        Aspas ou quebras de linha dentro de uma variável estragariam o JSON:
+        se isso acontecer, usa a versão com esses caracteres escapados.
+        """
+        plain = self._resolve_var_value(template, ctx)
+        escaped = self._resolve_var_value(
+            template, ctx, escape=lambda v: json.dumps(v, ensure_ascii=False)[1:-1])
+        for body in (plain, escaped):
+            try:
+                json.loads(body)
+                return body
+            except ValueError:
+                continue
+        return plain
 
     # ── Helper para open_target ──────────────────────────────────────────────
     def _do_open_target(self, step, ctx: MacroContext) -> None:
@@ -1290,9 +1395,7 @@ class SequentialRunner(_WorkerLoop):
         chama launch_target() (que ja foca se janela existe) e aguarda
         a janela aparecer ate target_wait_s segundos.
 
-        Falha silenciosa: se target_id nao existe, nao acha exe, ou janela
-        nao aparece no timeout, segue pro proximo step. Macro pode envelopar
-        num if + check de variavel pra branch de erro se quiser.
+        Se o destino nao existe mais ou nao abre, avisa e segue pro proximo step.
         """
         if not step.target_id:
             return
@@ -1305,15 +1408,17 @@ class SequentialRunner(_WorkerLoop):
         mgr.load(TARGETS_PATH)
         target = mgr.get_by_id(step.target_id)
         if not target:
+            self._warn(ctx, "O destino de “Abrir app, site ou janela” não existe mais.")
             return
         if not launch_target(target):
+            self._warn(ctx, f"Não foi possível abrir “{target.name}”.")
             return
         wait_s = max(1, int(step.target_wait_s or 8))
         wait_for_target_window(target, timeout_s=float(wait_s),
                                keep_waiting=lambda: self._running)
 
     # ── Helper para fishing_pd_track ─────────────────────────────────────────
-    def _do_fishing_pd_track(self, step, ctx: MacroContext) -> None:
+    def _do_fishing_pd_track(self, step, ctx: MacroContext, x: int | None, y: int | None) -> None:
         """Pesca com PD control: rastreia marcador móvel e segura/solta o mouse.
 
         Captura uma região da tela em loop, encontra o marcador do jogador
@@ -1329,7 +1434,7 @@ class SequentialRunner(_WorkerLoop):
         funciona em jogos com minigame "mantenha o marcador alinhado com a barra
         que se move".
         """
-        if (step.x is None or step.y is None
+        if (x is None or y is None
                 or step.ocr_w <= 0 or step.ocr_h <= 0):
             return
         if not step.color_rgb or len(step.color_rgb) != 3:
@@ -1352,7 +1457,7 @@ class SequentialRunner(_WorkerLoop):
             _mss_inst = None
             _use_mss = False
 
-        region = (int(step.x), int(step.y), step.ocr_w, step.ocr_h)
+        region = (int(x), int(y), step.ocr_w, step.ocr_h)
         mss_region = {"left": region[0], "top": region[1],
                       "width": step.ocr_w, "height": step.ocr_h}
         guide  = np.array(step.color_rgb,        dtype=int)
@@ -1402,6 +1507,9 @@ class SequentialRunner(_WorkerLoop):
                         break
                     last_scan_time = time.monotonic()
                     continue
+                self._apply_stop_conditions(ctx, images=False)
+                if not self._running:
+                    break
 
                 # 1. Captura região (mss=BGRA, PIL=RGB; sempre acessamos [...,:3] em RGB)
                 try:

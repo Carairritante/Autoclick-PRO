@@ -35,6 +35,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Callable
 import uuid
 
+from core.files import set_aside, write_json
 from core.paths import PROFILES_DIR
 
 # Caminho do arquivo de persistencia
@@ -98,26 +99,19 @@ class TargetManager:
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
-            if not isinstance(data, list):
-                self._targets = []
-                return
+        except OSError:
             self._targets = []
-            for d in data:
-                known = Target.__dataclass_fields__
-                kwargs = {k: v for k, v in d.items() if k in known}
-                self._targets.append(Target(**kwargs))
-        except (ValueError, OSError, TypeError, AttributeError):
+            return
+        except ValueError:
+            set_aside(path)
             self._targets = []
+            return
+        known = Target.__dataclass_fields__
+        self._targets = [Target(**{k: v for k, v in d.items() if k in known})
+                         for d in (data if isinstance(data, list) else []) if isinstance(d, dict)]
 
     def save(self, path: str = TARGETS_PATH) -> None:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump([asdict(t) for t in self._targets],
-                       f, indent=2, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
+        write_json(path, [asdict(t) for t in self.get_all()])
 
     def get_all(self) -> list[Target]:
         with self._lock:

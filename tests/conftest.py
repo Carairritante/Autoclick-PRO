@@ -38,6 +38,17 @@ class FakeDriver:
     def perform_type(self, kind, value):
         self.log.append((kind, value))
 
+    def window_exists(self, hwnd):
+        return True
+
+    def find_window(self, hwnd, title):
+        return hwnd
+
+    def has_opencv(self):
+        return True
+
+    has_tesseract = has_opencv
+
     def __getattr__(self, name):
         if name.startswith("__"):
             raise AttributeError(name)

@@ -43,6 +43,9 @@ APPS = {
 }
 
 
+_RECORDING = "⚠ O computador está gravando um macro. Termine a gravação antes."
+
+
 class Remote:
     def __init__(self, app) -> None:
         self.app = app
@@ -76,7 +79,8 @@ class Remote:
 
     def _running(self) -> list[str]:
         app = self.app
-        return [name for on, name in ((app.macro_running, "macro"), (app.clicking, "cliques"),
+        macro = (app.external or "macro") + (" (pausado)" if app.paused else "")
+        return [name for on, name in ((app.macro_running, macro), (app.clicking, "cliques"),
                                       (app.typing, "digitação")) if on]
 
     def _cmd_pause(self, _arg: str) -> None:
@@ -97,7 +101,9 @@ class Remote:
         app = self.app
         app._sync_runner()
         if not arg:
-            if app.macro_running:
+            if app.recording or app.preparing:
+                self.reply(_RECORDING, priority=3)
+            elif app.macro_running:
                 self.reply("ℹ O macro já está rodando")
             elif app.start_macro():
                 self.reply("▶ Macro iniciado")
@@ -109,6 +115,9 @@ class Remote:
             names = ", ".join(f"{i}: {name or '(sem nome)'}" for i, name in enumerate(app.slot_names, 1))
             self.reply(f"❌ Perfil “{arg}” não encontrado.\nDisponíveis: {names}", priority=3)
             return
+        if app.recording or app.preparing:
+            self.reply(_RECORDING, priority=3)
+            return
         if app.macro_running:
             app.stop_macro()
         try:
@@ -119,7 +128,7 @@ class Remote:
         if app.start_macro(script, name):
             self.reply(f"▶ Iniciei: {name}")
         else:
-            self.reply(f"⚠ Não consegui iniciar “{name}”. O perfil está vazio?", priority=3)
+            self.reply(f"⚠ Não consegui iniciar “{name}”. O perfil está vazio, ou a janela escolhida está fechada?", priority=3)
 
     def _find_slot(self, arg: str) -> int | None:
         if arg in ("1", "2", "3"):
