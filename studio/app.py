@@ -9,15 +9,33 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication
 
 CHANNEL = "AutoClickPro_Mostrar"
+CLOSE_CHANNEL = "AutoClickPro_Fechar"
+
+
+def _call(channel: str) -> bool:
+    socket = QLocalSocket()
+    socket.connectToServer(channel)
+    return socket.waitForConnected(500)
+
+
+def _listen(window, channel: str, action) -> None:
+    """Executa `action` quando outro processo chamar `channel`."""
+    server = QLocalServer(window)
+    QLocalServer.removeServer(channel)      # sobra de um fechamento forçado
+    server.newConnection.connect(lambda: (server.nextPendingConnection().close(), action()))
+    server.listen(channel)
+
+
+def close_running_instance() -> bool:
+    """Pede para o app aberto salvar e fechar. False se nenhum respondeu."""
+    return _call(CLOSE_CHANNEL)
 
 
 def show_running_instance() -> bool:
     """Pede para o app que já está aberto aparecer, mesmo escondido na bandeja."""
     if sys.platform == "win32":
         ctypes.windll.user32.AllowSetForegroundWindow(-1)   # senão o Windows só pisca o ícone
-    socket = QLocalSocket()
-    socket.connectToServer(CHANNEL)
-    return socket.waitForConnected(500)
+    return _call(CHANNEL)
 
 
 def run() -> int:
@@ -38,12 +56,12 @@ def run() -> int:
     controller = Controller()
     window = Window(controller)
     controller.start()
-    window.show()
+    hidden = "--bandeja" in sys.argv and window.tray.isSystemTrayAvailable()
+    if not hidden:
+        window.show()
 
-    server = QLocalServer(window)
-    QLocalServer.removeServer(CHANNEL)      # sobra de um fechamento forçado
-    server.newConnection.connect(lambda: (server.nextPendingConnection().close(), window.bring_back()))
-    server.listen(CHANNEL)
+    _listen(window, CHANNEL, window.bring_back)
+    _listen(window, CLOSE_CHANNEL, window.quit)
 
     def after_open() -> None:
         window.welcome()
@@ -51,5 +69,6 @@ def run() -> int:
         if missing:
             controller.toast.emit("Falta instalar: " + ", ".join(missing), "warning")
 
-    QTimer.singleShot(400, after_open)
+    if not hidden:
+        QTimer.singleShot(400, after_open)
     return qt.exec()

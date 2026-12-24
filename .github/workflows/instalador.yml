@@ -1,0 +1,101 @@
+# Gera o AutoClickPro-Setup.exe em um Windows de verdade e testa a instalação.
+# Na main, quando o número em core/version.py ainda não foi publicado, cria a versão
+# e coloca o instalador na página de download.
+name: Instalador
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: instalador-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  testes:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements.txt pytest
+      # capture=sys: a captura padrão do pytest troca os canais de saída que o Tcl
+      # guarda, e a segunda janela Tk do processo não consegue ler o init.tcl
+      - run: python -m pytest tests -q --capture=sys
+
+  gerar:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Instalar dependências
+        run: pip install -r requirements-build.txt
+      - name: Gerar o instalador
+        run: python build.py
+        env:
+          PYTHONUTF8: "1"
+      - name: Testar o instalador
+        shell: powershell
+        run: installer\testar.ps1 -MaquinaDescartavel
+      - id: version
+        shell: bash
+        run: python -c "from core.version import VERSION; print('version=' + VERSION)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: instalador
+          path: dist/AutoClickPro-Setup.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: registros
+          path: |
+            dist/fotos
+            dist/*.log
+            dist/verificacao.txt
+
+  publicar:
+    needs: [testes, gerar]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v${{ needs.gerar.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: existing
+        name: Ver se esta versão já foi publicada
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "$TAG já está publicada. Para publicar outra, mude core/version.py."
+          else
+            echo "new=1" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.existing.outputs.new
+        with:
+          name: instalador
+      - name: Publicar
+        if: steps.existing.outputs.new
+        run: |
+          gh release create "$TAG" AutoClickPro-Setup.exe --target "$GITHUB_SHA" \
+            --title "AutoClick Pro ${TAG}" --notes-file installer/notas.md --generate-notes

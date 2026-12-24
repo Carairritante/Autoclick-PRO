@@ -167,10 +167,12 @@ class _WorkerLoop:
 
         Usa time.sleep em fatias (e não Event.wait) porque a espera de Event no
         Windows tem resolução de ~15ms, o que limitaria o modo Turbo.
+        Também por isso usa perf_counter: até o Python 3.12, o monotonic do
+        Windows só avança de ~15 em 15ms.
         """
-        deadline = time.monotonic() + seconds
+        deadline = time.perf_counter() + seconds
         while self._running:
-            remaining = deadline - time.monotonic()
+            remaining = deadline - time.perf_counter()
             if remaining <= 0:
                 return
             time.sleep(min(self._SLEEP_SLICE_S, remaining))

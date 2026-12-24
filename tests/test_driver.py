@@ -1,4 +1,5 @@
 import base64
+import sys
 from unittest.mock import MagicMock
 
 import pytest
@@ -94,8 +95,7 @@ WORDS = {   # uma entrada por palavra, como o Tesseract devolve
     (r"^GAME$", "regex", (100 - 1920, 50, 50, 20)),
 ])
 def test_text_is_found_on_the_left_monitor(windows, monkeypatch, text, mode, box):
-    import pytesseract
-    monkeypatch.setattr(pytesseract, "image_to_data", lambda *a, **k: WORDS)
+    monkeypatch.setitem(sys.modules, "pytesseract", MagicMock(image_to_data=lambda *a, **k: WORDS))
     monkeypatch.setattr(windows, "grab_screen", lambda region=None: "imagem")
     monkeypatch.setattr(windows, "virtual_screen", lambda: (-1920, 0, 3840, 1080))
     assert windows.find_text_on_screen(text, match_mode=mode) == box

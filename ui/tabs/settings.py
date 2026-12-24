@@ -467,6 +467,12 @@ class SettingsMixin:
         """
         import subprocess
 
+        from core import paths
+        uninstaller = os.path.join(paths.APP_DIR, "unins000.exe")
+        if paths.INSTALLED and os.path.exists(uninstaller):
+            subprocess.Popen([uninstaller])   # confirma, pergunta sobre os perfis e fecha o app
+            return
+
         # Primeira confirmação — explica o que será removido
         if not messagebox.askyesno(
             "Desinstalar AutoClick Pro",

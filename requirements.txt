@@ -13,4 +13,3 @@ mss>=9.0.0
 # Sem ela, captura de Alvos browser_url ainda funciona — so nao detecta URL.
 uiautomation>=2.0.0; sys_platform == "win32"
 qrcode[pil]>=7.4.2
-nuitka>=2.0.0

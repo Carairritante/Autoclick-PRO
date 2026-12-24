@@ -345,3 +345,15 @@ def test_closing_keeps_running_and_quit_saves(make_window, profiles, monkeypatch
     window.app.save_session()
     assert "guardado" in (profiles / "session.json").read_text(encoding="utf-8")
 
+
+
+def test_close_request_saves_and_quits(make_window, monkeypatch):
+    """O instalador pede para o app aberto fechar antes de atualizar."""
+    from studio import app as app_module
+    window = make_window()
+    asked = []
+    monkeypatch.setattr(app_module, "CLOSE_CHANNEL", "AutoClickPro_Teste")
+    assert not app_module.close_running_instance()
+    app_module._listen(window, app_module.CLOSE_CHANNEL, lambda: asked.append(1))
+    assert app_module.close_running_instance()
+    wait_until(lambda: asked)

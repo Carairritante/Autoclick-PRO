@@ -65,12 +65,15 @@ Novo step que monitora um pixel específico da tela a 200Hz e age no instante em
 
 ## 📥 Instalação (Windows)
 
-1. Baixe o ZIP da [release mais recente](../../releases).
-2. Extraia em qualquer pasta.
-3. Rode `instalar.bat` — ele baixa Python e Tesseract OCR automaticamente se faltarem, e cria o atalho na área de trabalho.
-4. Pronto. Abra pelo atalho.
+### [⬇ Baixar o AutoClickPro-Setup.exe](https://github.com/Carairritante/Autoclick-PRO/releases/latest/download/AutoClickPro-Setup.exe)
 
-> Detecta versão anterior e oferece upgrade preservando seus perfis salvos.
+Dê dois cliques no arquivo, escolha os atalhos e clique em **Instalar**. Não precisa de Python, de internet nem de administrador, e a leitura de texto da tela (OCR) já vem junto.
+
+- **"O Windows protegeu o computador"?** O instalador ainda não tem assinatura digital. Clique em **Mais informações** → **Executar assim mesmo**.
+- **Já usa o app?** Instale por cima, mesmo se a sua versão veio do `instalar.bat`. Seus perfis continuam.
+- **Para desinstalar:** Configurações do Windows → Aplicativos. Ele pergunta se você quer manter os perfis.
+
+Funciona no Windows 10 (1809 ou mais novo) e no Windows 11, de 64 bits. [Todas as versões](../../releases).
 
 ---
 
@@ -161,11 +164,14 @@ pip install pytest
 python -m pytest tests
 ```
 
-Gerar pacote distribuível (.exe via Nuitka):
+Gerar o instalador (no Windows, com [Inno Setup 6](https://jrsoftware.org/isinfo.php) e [7-Zip](https://www.7-zip.org/)):
 
 ```bash
-python build.py
+pip install -r requirements-build.txt
+python build.py                    # cria dist/AutoClickPro-Setup.exe
 ```
+
+**Publicar uma versão nova:** mude o número em `core/version.py` e mescle na `main`. O GitHub gera o instalador, testa em um Windows e publica na página de download.
 
 Estrutura:
 - `core/` — lógica de automação, sem UI (driver Windows, engine, OCR, ntfy, hotstrings, agendador)
@@ -173,6 +179,7 @@ Estrutura:
 - `ui/` — interface antiga (Tkinter), aberta com `--classica` ou se o PySide6 faltar
 - `profiles/` — perfis e configurações do usuário (gitignored)
 - `assets/` — ícones e recursos
+- `installer/` — instalador do Windows (Inno Setup) e o teste dele
 
 ---
 
