@@ -17,6 +17,7 @@ from core.scheduler import ScheduleRule
 from core.targets import Target, get_browser_url_from_hwnd, get_foreground_window_info
 from core.windows import list_visible_windows
 from studio.forms import Form
+from studio.review import Issue
 from studio.schema import (ACTIONS, CATEGORIES, STEP_FIELDS, F, build_step, clean, problem, start_values)
 from studio.theme import color, font, mix, paint_icon
 from studio.widgets import (HAND, Anim, Btn, Empty, RuleRow, Segmented, Sheet, SwitchLine, _EnterMixin, box, clear, col,
@@ -45,6 +46,22 @@ def message(window, title: str, text: str) -> Sheet:
     sheet.add(label(text, "mut"))
     sheet.buttons("Entendi", cancel="")
     return sheet.open()
+
+
+class ReviewSheet(Sheet):
+    """O que pode dar errado no macro, antes de executar. Resultado: True para executar mesmo assim."""
+
+    SHOWN = 6
+
+    def __init__(self, window, issues: list[Issue], edit: Callable[[int], None]) -> None:
+        super().__init__(window, "Confira antes de executar", 560, "O macro pode não funcionar como você espera.")
+        for issue in issues[:self.SHOWN]:
+            self.add(RuleRow("", issue.text, actions=[
+                ("edit", "Abrir o passo", lambda n=issue.step: (self.cancel(), edit(n)))] if issue.step >= 0 else []))
+        if len(issues) > self.SHOWN:
+            self.add(label(f"E mais {len(issues) - self.SHOWN}.", "mut"))
+        self.body.addStretch(1)
+        self.buttons("Executar mesmo assim", cancel="Voltar")
 
 
 # ─────────────────────────────────────────────────────────────
@@ -590,5 +607,5 @@ class GallerySheet(Sheet):
             self.cards.append(card)
 
 
-__all__ = ["ActionSheet", "FormSheet", "GallerySheet", "HotstringSheet", "ScheduleSheet", "TargetSheet",
+__all__ = ["ActionSheet", "FormSheet", "GallerySheet", "HotstringSheet", "ReviewSheet", "ScheduleSheet", "TargetSheet",
            "WindowSheet", "confirm", "item_sheet", "message", "paint_tag", "pix_sheet", "qr_sheet", "step_sheet"]

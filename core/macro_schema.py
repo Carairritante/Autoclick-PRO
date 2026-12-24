@@ -153,7 +153,7 @@ class MacroScript:
     simultaneous: bool = False   # clica em todos os pontos de uma vez
     rep_mode: str = "infinite"
     rep_count: str = "100"
-    rep_seconds: str = "60"      # usado quando rep_mode == "time"
+    rep_seconds: str = "60"      # usado quando rep_mode == "time"; "hold" clica enquanto a tecla está apertada
     humanize: bool = False
     humanize_pct: str = "10"
     jitter: bool = False
@@ -197,6 +197,9 @@ class UIProfile:
     hotstrings_on: bool = False
     phone_on: bool = False
     record_keyboard: bool = True
+    hide_on_run: bool = True       # minimiza a janela enquanto o macro roda
+    check_updates: bool = True
+    update_told: str = ""          # última versão nova já avisada na bandeja
 
 
 # ── Serialização ──────────────────────────────────────────────────────────────

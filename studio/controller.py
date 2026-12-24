@@ -18,7 +18,7 @@ import keyboard
 import pyautogui
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from core import multi_roblox, paths
+from core import multi_roblox, paths, updates
 from core.driver import WindowsDriver
 from core.engine import MacroRunner
 from core.files import read_json, set_aside, write_json
@@ -30,7 +30,9 @@ from core.ntfy_client import NtfyClient
 from core.recorder import HAS_PYNPUT, MacroRecorder
 from core.scheduler import ScheduleRule, SchedulerWorker
 from core.targets import TargetManager
+from core.version import VERSION
 from studio.hotkeys import Hotkeys, KeyListener
+from studio.review import Issue, review
 
 pyautogui.FAILSAFE = True   # mouse no canto superior esquerdo = parada de emergência
 pyautogui.PAUSE = 0
@@ -69,9 +71,13 @@ class Controller(QObject):
     activity = Signal(str, str)            # mensagem do celular e o que foi feito
     toast = Signal(str, str)               # texto e nível: info, success, warning, error
     tray_note = Signal(str, str)           # aviso na bandeja: texto e título
+    update_changed = Signal()              # saiu versão nova ou o download andou
+    update_started = Signal()              # o instalador abriu: hora de fechar o app
 
     AUTOSAVE_MS = 15_000
     UNDO_MAX = 50
+    MAKE_WAY_S = 1.2             # do app sumir até o primeiro passo
+    UPDATE_CHECK_MS = 12 * 3_600_000
 
     def __init__(self) -> None:
         super().__init__()
@@ -114,6 +120,16 @@ class Controller(QObject):
         self._listener: KeyListener | None = None
         self._waiting = 0                  # contagem antes de começar pelo botão; 0 quando não há
         self._waits = 0
+        self._holding = False              # clicando só enquanto a tecla está apertada
+        # A janela troca estes dois: mostrar os avisos do macro e sair da frente dele.
+        # Cada um diz se fez o que foi pedido.
+        self.show_issues: Callable[[list[Issue]], bool] = lambda issues: False
+        self.make_way: Callable[[], bool] = lambda: False
+        self._accepted: set[Issue] = set()
+        self.release: updates.Release | None = None      # versão mais nova que esta
+        self.update_progress: int | None = None          # % baixada; None fora de uma atualização
+        self._update_timer = QTimer(self, interval=self.UPDATE_CHECK_MS)
+        self._update_timer.timeout.connect(self.look_for_updates)
         self._stop_after = QTimer(self, singleShot=True)
         self._stop_after.timeout.connect(self.stop_clicking)
         self._autosave = QTimer(self, interval=self.AUTOSAVE_MS)
@@ -147,10 +163,14 @@ class Controller(QObject):
             self.set_phone_on(True)
         self.scheduler.start()
         self._autosave.start()
+        if paths.INSTALLED:
+            QTimer.singleShot(4000, self, self.look_for_updates)
+            self._update_timer.start()
 
     def shutdown(self) -> None:
         """Para tudo e salva. Uma falha não impede as seguintes."""
         self._autosave.stop()
+        self._update_timer.stop()
         if self.recording:
             self.stop_recording()
         self.stop_all()
@@ -269,6 +289,10 @@ class Controller(QObject):
         """Botão Começar da tela Clicar."""
         if self.waiting:
             self.cancel_wait()
+        elif self.hold_mode and not self.clicking:
+            key = self.prefs.hk_clk.upper()
+            self.toast.emit(f"Segure {key} no lugar em que quer clicar." if key else
+                            "Escolha em Ajustes a tecla de “Começar a clicar”.", "warning")
         elif self.clicking or self.script.pos_mode != "cursor":
             self.toggle_clicking()
         else:                              # sem a espera, o primeiro clique cairia no próprio botão Parar
@@ -287,6 +311,19 @@ class Controller(QObject):
     def toggle_clicking(self) -> None:
         self.cancel_wait()
         self.stop_clicking() if self.clicking else self.start_clicking()
+
+    @property
+    def hold_mode(self) -> bool:
+        return self.script.rep_mode == "hold"
+
+    def click_key(self) -> None:
+        """Tecla de clicar: liga e desliga, ou clica só enquanto está apertada."""
+        self.toggle_clicking()
+        self._holding = self.clicking and self.hold_mode
+
+    def click_key_up(self) -> None:
+        if self._holding:
+            self.stop_clicking()
 
     def start_clicking(self) -> None:
         s = self.script
@@ -357,6 +394,7 @@ class Controller(QObject):
     def stop_clicking(self) -> None:
         self._stop_after.stop()
         self.runner.get_click_loop().stop()
+        self._holding = False
         if self.clicking:
             self.clicking = False
             self.running_changed.emit()
@@ -421,7 +459,21 @@ class Controller(QObject):
 
     def toggle_macro(self) -> None:
         self._sync_runner()
-        self.stop_macro() if self.macro_running else self.start_macro()
+        if self.macro_running:
+            self.stop_macro()
+            return
+        issues = [] if self.recording or self.preparing else [i for i in review(self) if i not in self._accepted]
+        if issues and (not self._target_ready() or self.show_issues(issues)):
+            return
+        if self.start_macro() and issues:      # pela tecla, com o app escondido: avisa sem atrapalhar
+            more = f" E mais {len(issues) - 1}." if len(issues) > 1 else ""
+            self.toast.emit(f"{issues[0].text}{more}", "warning")
+
+    def run_anyway(self, issues: list[Issue]) -> None:
+        """Executa mesmo com estes avisos, que não voltam a aparecer até o app fechar."""
+        self._accepted.update(issues)
+        if not self.macro_running:
+            self.start_macro()
 
     def _sync_runner(self) -> None:
         """Se o motor já terminou sem avisar, não deixa o botão preso em "Parar"."""
@@ -461,6 +513,8 @@ class Controller(QObject):
         def latest(key: str, fn: Callable, *args) -> None:
             self._post_latest(key, lambda: fn(*args) if run == self._run_id else None)
 
+        # Um passo de cada vez precisa do botão “Próximo passo” à vista
+        away = self.prefs.hide_on_run and self._debug is None and self.make_way()
         self.runner.get_sequential_runner().start(
             steps=steps, repeat_count=count, loop_delay_ms=loop_delay,
             on_step=None if external else lambda i: latest("passo", self.step_active.emit, i),
@@ -470,7 +524,8 @@ class Controller(QObject):
             on_variable_change=lambda n, v: latest(f"variável {n}", self._on_variable, n, v),
             stop_conditions=stops,
             on_stop_condition=lambda why: current(self._on_condition, why),
-            on_warning=self._engine_warning)
+            on_warning=self._engine_warning,
+            start_delay_s=self.MAKE_WAY_S if away else 0.0)
         self.macro_running = True
         self.external = name if external else ""
         self.running_changed.emit()
@@ -690,7 +745,7 @@ class Controller(QObject):
     def bind_hotkeys(self) -> None:
         if self._listener is not None:
             return                         # volta a ligar quando a escolha da tecla terminar
-        actions = {"hk_clk": self.toggle_clicking, "hk_key": self.toggle_typing, "hk_macro": self.toggle_macro,
+        actions = {"hk_clk": self.click_key, "hk_key": self.toggle_typing, "hk_macro": self.toggle_macro,
                    "hk_pause": self.toggle_pause, "hk_rec": self.toggle_recording, "hk_stop": self.stop_all}
 
         def pressed(name: str) -> None:
@@ -698,7 +753,13 @@ class Controller(QObject):
                 self.runner.stop_all()     # direto, para parar mesmo com a tela ocupada
             self.post(actions[name])
 
-        refused = self.hotkeys.bind((getattr(self.prefs, name), lambda n=name: pressed(n), name == "hk_stop")
+        def click_released() -> None:
+            if self._holding:
+                self.runner.get_click_loop().stop()
+            self.post(self.click_key_up)
+
+        refused = self.hotkeys.bind((getattr(self.prefs, name), lambda n=name: pressed(n), name == "hk_stop",
+                                     click_released if name == "hk_clk" else None)
                                     for name in actions if getattr(self.prefs, name))
         for key in refused:
             self.toast.emit(f"A tecla {key.upper()} não pôde ser usada.", "warning")
@@ -1001,6 +1062,66 @@ class Controller(QObject):
                 setattr(self, name, value)
         self.script_changed.emit()
         return 0 if template.type == "autoclick" else 1
+
+    # ─────────────────────────────────────────────────────────────
+    # Atualizar
+    # ─────────────────────────────────────────────────────────────
+    def look_for_updates(self, asked: bool = False) -> None:
+        """Procura uma versão nova sem travar a tela. `asked`: a pessoa pediu, então sempre responde."""
+        if self.update_progress is not None or not (asked or self.prefs.check_updates):
+            return
+
+        def look() -> None:
+            updates.clean()
+            try:
+                found = updates.latest()
+            except updates.UpdateError as exc:
+                if asked:
+                    self.post(lambda why=str(exc): self.toast.emit(why, "error"))
+                return
+            self.post(lambda: self._found_release(found, asked))
+
+        threading.Thread(target=look, daemon=True).start()
+
+    def _found_release(self, found: updates.Release | None, asked: bool) -> None:
+        if found is None:
+            if asked:
+                self.toast.emit(f"Você já tem a versão mais nova, a {VERSION}.", "success")
+            return
+        self.release = found
+        self.update_changed.emit()
+        if asked:
+            self.toast.emit(f"Saiu a versão {found.version}. Clique em Atualizar, no menu ao lado.", "success")
+        elif self.prefs.update_told != found.version:
+            self.tray_note.emit("Abra o app e clique em Atualizar.", f"Saiu a versão {found.version} do AutoClick Pro")
+        self.prefs.update_told = found.version
+
+    def install_update(self) -> None:
+        """Baixa o instalador, abre e pede para o app fechar. O instalador reabre o app."""
+        release = self.release
+        if release is None or self.update_progress is not None:
+            return
+        self._set_update_progress(0)
+
+        def work() -> None:
+            try:
+                setup = updates.download(
+                    release, lambda percent: self._post_latest("atualização", self._set_update_progress, percent))
+                updates.install(setup)
+            except updates.UpdateError as exc:
+                self.post(lambda why=str(exc): self._update_failed(why))
+            else:
+                self.post(self.update_started.emit)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _set_update_progress(self, percent: int | None) -> None:
+        self.update_progress = percent
+        self.update_changed.emit()
+
+    def _update_failed(self, why: str) -> None:
+        self._set_update_progress(None)
+        self.toast.emit(why, "error")
 
     # ─────────────────────────────────────────────────────────────
     # Desinstalar

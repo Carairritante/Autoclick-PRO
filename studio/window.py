@@ -1,15 +1,15 @@
 """Janela principal: menu lateral, telas, avisos, bandeja e troca de tema."""
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, QRect, Qt, QTimer
-from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QPainter, QShortcut
+from PySide6.QtCore import QEvent, QObject, QRect, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
 from core import paths
 from core.macro_schema import MacroStep
 from studio.capture import Capture, ClickDot, CountdownBubble, physical_rect
 from studio.controller import Controller, read_json, write_json
-from studio.dialogs import GallerySheet, WindowSheet, confirm, message
+from studio.dialogs import GallerySheet, ReviewSheet, WindowSheet, confirm, message
 from studio.pages.click import ClickPage
 from studio.pages.macro import MacroPage
 from studio.pages.phone import PhonePage
@@ -17,6 +17,7 @@ from studio.pages.schedule import SchedulePage
 from studio.pages.settings import SettingsPage
 from studio.pages.shortcuts import ShortcutsPage
 from studio.pages.typing import TypingPage
+from studio.review import Issue
 from studio.theme import app_icon, color, font, stylesheet, theme
 from ui.templates import TEMPLATES
 from studio.widgets import Btn, Fader, Logo, Nav, PageStack, Sheet, StatusPill, Toast, box, col, label, row
@@ -50,7 +51,7 @@ class Window(QWidget):
     def __init__(self, app: Controller) -> None:
         super().__init__()
         self.app = app
-        self._quitting = self._told_tray = False
+        self._quitting = self._told_tray = self._made_way = False
         self.capture = Capture(self, app)
         self.setObjectName("page")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
@@ -70,12 +71,14 @@ class Window(QWidget):
         self.nav = Nav(NAV)
         self.nav.picked.connect(self.go)
         self.status = StatusPill()
+        self.update_button = Btn(icon="down", on_click=self.ask_update)
+        self.update_button.hide()
         name = label("AutoClick PRO", "", wrap=False)
         name.setFont(font(16, 600))
         name.setStyleSheet("font-size: 16px; font-weight: 600;")
         side = _Side()
         side.setFixedWidth(208)
-        side.setLayout(col(row(Logo(), name, 1, spacing=10, margins=(6, 0, 0, 14)), self.nav, 1, self.status,
+        side.setLayout(col(row(Logo(), name, 1, spacing=10, margins=(6, 0, 0, 14)), self.nav, 1, self.update_button, self.status,
                            spacing=0, margins=(12, 20, 12, 14)))
         self.stop = Btn("Parar tudo", "danger", on_click=lambda: self.app.stop_all(self._clicked_stop))
         self.stop.hide()
@@ -115,6 +118,9 @@ class Window(QWidget):
 
     def _connect(self) -> None:
         self.app.toast.connect(self._show_toast)
+        self.app.show_issues, self.app.make_way = self._show_issues, self._make_way
+        self.app.update_changed.connect(self._show_update)
+        self.app.update_started.connect(self.quit)
         self._shield = _KeyShield(self)
         self.app.listening_changed.connect(self._shield_keys)
         self.app.countdown.connect(self.bubble.show_count)
@@ -122,6 +128,7 @@ class Window(QWidget):
         self.app.prefs_changed.connect(self._show_state)
         self.app.tray_note.connect(lambda text, title: self.tray.showMessage(title, text, app_icon(), 6000))
         self._show_state()
+        self._show_update()
 
     def _show_toast(self, text: str, level: str) -> None:
         self.toast.show_text(text, level)
@@ -176,8 +183,54 @@ class Window(QWidget):
         """Escolhe uma janela aberta: `done(identificador, título)`."""
         WindowSheet(self).open(lambda found: done(*found))
 
+    # ── antes, durante e depois do macro ───────────────────────
+    def _show_issues(self, issues: list[Issue]) -> bool:
+        """Mostra os avisos se a pessoa está nesta janela. Com o app atrás de um jogo, ninguém os veria."""
+        if not self.isActiveWindow():
+            return False
+        if not self.findChildren(ReviewSheet):
+            self.go(2)
+            ReviewSheet(self, issues, self.pages.current.edit_step).open(lambda _yes: self.app.run_anyway(issues))
+        return True
+
+    def _make_way(self) -> bool:
+        """Minimiza a janela se ela está na frente, para o macro agir no programa de trás."""
+        if not self.isActiveWindow():
+            return False
+        self._made_way = True
+        self.setWindowState(self.windowState() | Qt.WindowState.WindowMinimized)
+        self.bubble.say(f"Executando o macro. {self.app.prefs.hk_stop.upper()} para tudo.",
+                        int(self.app.MAKE_WAY_S * 1000) - 250)     # some antes do primeiro passo olhar a tela
+        return True
+
+    def _come_back(self) -> None:
+        if self._made_way and not self.app.macro_running:
+            self._made_way = False
+            if self.isMinimized() and not self._quitting:
+                self.bring_back()
+
+    # ── atualização ────────────────────────────────────────────
+    def _show_update(self) -> None:
+        release, percent = self.app.release, self.app.update_progress
+        self.update_button.setVisible(release is not None)
+        self.update_button.setEnabled(percent is None)
+        if release:
+            self.update_button.set_look("Atualizar" if percent is None else f"Baixando {percent}%" if percent < 100
+                                        else "Instalando…")
+            self.update_button.setToolTip(f"Saiu a versão {release.version}")
+
+    def ask_update(self) -> None:
+        release = self.app.release
+        if not paths.INSTALLED:            # rodando pelo Python: não há o que o instalador trocar
+            QDesktopServices.openUrl(QUrl(release.page))
+            return
+        confirm(self, f"Atualizar para a versão {release.version}?",
+                f"O app baixa {release.size / 1e6:.0f} MB, fecha, instala e abre de novo sozinho. O que estiver rodando "
+                "vai parar. Seus perfis, macros e atalhos continuam.", "Atualizar", self.app.install_update, danger=False)
+
     # ── estado ─────────────────────────────────────────────────
     def _show_state(self) -> None:
+        self._come_back()
         app = self.app
         text, dot = "Pronto", "mut"
         if app.recording or app.preparing:

@@ -48,7 +48,6 @@ class ClickPage(Page):
         self.app.running_changed.connect(self._show_state)
         self.app.prefs_changed.connect(self._show_state)
         self._script_changed()
-        self._show_state()
 
     # ── montagem ───────────────────────────────────────────────
     def _speed_card(self) -> Card:
@@ -92,14 +91,16 @@ class ClickPage(Page):
                     tip="Usa o lugar onde o mouse estiver daqui a 3 segundos")]
 
     def _until_card(self) -> Card:
-        self.until = Segmented([("infinite", "Eu parar"), ("count", "Quantidade"), ("time", "Tempo")],
+        self.until = Segmented([("infinite", "Eu parar"), ("hold", "Soltar a tecla"), ("count", "Quantidade"),
+                                 ("time", "Tempo")],
                                name="Clicar até")
         self.until.changed.connect(self._pick_until)
         self.count = NumField("100", 1, 99_999_999, "cliques", width=120, name="Quantidade de cliques")
         self.count.changed.connect(lambda v: self._set("rep_count", v))
         self.seconds = NumField("60", 1, 999_999, "segundos", width=120, name="Segundos clicando")
         self.seconds.changed.connect(lambda v: self._set("rep_seconds", v))
-        return Card("Clicar até", self.until, self.count, self.seconds)
+        self.hold_note = label("", "small")
+        return Card("Clicar até", self.until, self.count, self.seconds, self.hold_note)
 
     def _more_card(self) -> Collapse:
         self.button = Segmented([("left", "Esquerdo"), ("middle", "Meio"), ("right", "Direito")],
@@ -175,6 +176,7 @@ class ClickPage(Page):
     def _pick_until(self, mode: str) -> None:
         self._set("rep_mode", mode)
         self._show_options()
+        self._show_state()
 
     def _fixed_picked(self, got) -> None:
         self.app.script.pos_x, self.app.script.pos_y = str(got.x), str(got.y)
@@ -201,6 +203,7 @@ class ClickPage(Page):
         self._show_speed()
         self._show_points()
         self._show_options()
+        self._show_state()
 
     def _show_speed(self, move_slider: bool = True, fill_times: bool = True) -> None:
         ms = self.app.interval_ms()
@@ -227,6 +230,7 @@ class ClickPage(Page):
         self.until.set(s.rep_mode)
         self.count.setVisible(s.rep_mode == "count")
         self.seconds.setVisible(s.rep_mode == "time")
+        self.hold_note.setVisible(s.rep_mode == "hold")
         self.count.set(s.rep_count)
         self.seconds.set(s.rep_seconds)
         self.button.set(s.mouse_button)
@@ -263,7 +267,10 @@ class ClickPage(Page):
         on = self.app.clicking
         key = self.app.prefs.hk_clk.upper()
         waiting = self.app.waiting and self.window_.pages.current is self
-        self.start.set_look("Parar" if on else "Cancelar" if waiting else "Começar", key=key, danger=on)
+        self.start.set_look("Parar" if on else "Cancelar" if waiting else "Segure a tecla" if self.app.hold_mode
+                            else "Começar", key=key, danger=on)
+        self.hold_note.setText(f"Segure {key} para clicar e solte para parar." if key else
+                               "Escolha em Ajustes a tecla de “Começar a clicar”.")
         self.hero.set_running(on, self.app.interval_ms())
         self._samples.clear()
         self._clock.start() if on else self._clock.stop()

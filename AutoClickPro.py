@@ -4,6 +4,7 @@ AutoClickPro.py — Ponto de entrada.
 Execute: python AutoClickPro.py             (interface Estúdio, em studio/)
          python AutoClickPro.py --classica  (interface antiga, em ui/)
          --bandeja    abre escondido, ao lado do relógio (usado ao ligar o Windows)
+         --atualizado abre avisando que a atualização deu certo (usado pelo instalador)
          --fechar     fecha o app que estiver aberto (usado pelo instalador)
          --verificar  confere se a instalação está completa (core/selfcheck.py)
 Build:   python build.py

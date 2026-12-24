@@ -90,6 +90,16 @@ Check "aberto sem janela" ((App-Process) -and -not (App-Process).MainWindowTitle
 Start-Process $exe
 Check "abrir de novo mostra a mesma janela" (Wait-Until { @(App-Process).Count -eq 1 -and (App-Process).MainWindowTitle } 20)
 
+Write-Host "`n== Atualizar pelo próprio app"
+# Os mesmos argumentos de SETUP_ARGS, em core/updates.py, com o app ainda aberto
+$before = (App-Process).Id
+$p = Start-Process $setup "/SILENT /NORESTART /REABRIR=1" -PassThru
+Check "instalador terminou sem perguntar nada" ($p.WaitForExit(300000) -and $p.ExitCode -eq 0)
+Check "app reaberto sozinho" (Wait-Until { (App-Process).MainWindowTitle -like "AutoClick Pro*" })
+Check "é o app novo" (@(App-Process).Count -eq 1 -and (App-Process).Id -ne $before)
+Check "continua abrindo com o Windows" ((Startup-Entry) -eq "`"$exe`" --bandeja")
+Check "atalhos mantidos" ((Test-Path $desktop) -and (Test-Path $menu))
+
 Write-Host "`n== Desinstalar com o app aberto"
 Start-Process "$app\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"
 Check "programa removido" (Wait-Until { -not (Test-Path $exe) })

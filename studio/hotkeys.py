@@ -44,7 +44,7 @@ def key_name(event) -> str:
     return _ALIASES.get(name, name)
 
 
-def _parts(hotkey: str) -> tuple[frozenset[str], str]:
+def parts(hotkey: str) -> tuple[frozenset[str], str]:
     names = [_ALIASES.get(part.strip().lower(), part.strip().lower()) for part in hotkey.split("+")]
     return frozenset(names[:-1]), names[-1]
 
@@ -53,20 +53,22 @@ class Hotkeys:
     """Liga teclas a ações. As ações rodam na thread do gancho."""
 
     def __init__(self) -> None:
-        self._bound: list[tuple[frozenset[str], str, set, bool, Callable[[], None]]] = []
+        self._bound: list[tuple] = []
         self._hook = None
         self._held: dict[str, float] = {}      # modificador → último sinal
         self._down: dict[int, float] = {}      # tecla apertada → último sinal
+        self._releases: dict[int, Callable[[], None]] = {}    # tecla apertada → o que fazer ao soltar
 
-    def bind(self, actions: Iterable[tuple[str, Callable[[], None], bool]]) -> list[str]:
-        """Troca todas as teclas. Cada item: (tecla, ação, vale com Ctrl, Alt ou Win apertado).
+    def bind(self, actions: Iterable[tuple]) -> list[str]:
+        """Troca todas as teclas. Cada item: (tecla, ação, vale com Ctrl, Alt ou Win apertado,
+        ação ao soltar, opcional).
 
         Devolve as teclas que não puderam ser usadas.
         """
         self.unbind()
         refused = []
-        for hotkey, action, always in actions:
-            modifiers, key = _parts(hotkey)
+        for hotkey, action, always, *release in actions:
+            modifiers, key = parts(hotkey)
             codes: set = set()
             if key not in _KNOWN and len(key) != 1 or key == "pause":
                 try:
@@ -75,7 +77,7 @@ class Hotkeys:
                     if key != "pause":
                         refused.append(hotkey)
                         continue
-            self._bound.append((modifiers, key, codes, always, action))
+            self._bound.append((modifiers, key, codes, always, action, release[0] if release else None))
         if self._bound:
             self._hook = keyboard.hook(self._on_event)
         return refused
@@ -85,6 +87,9 @@ class Hotkeys:
         self._bound = []
         self._held.clear()
         self._down.clear()
+        releases, self._releases = self._releases, {}
+        for release in releases.values():      # a soltura não seria mais ouvida
+            release()
         if hook is not None:
             _unhook(hook)
 
@@ -94,6 +99,9 @@ class Hotkeys:
             self._down.pop(scan, None)
             if scan in _MODIFIERS:
                 self._held.pop(name, None)
+            release = self._releases.pop(scan, None)
+            if release:
+                release()
             return
         repeated = now - self._down.get(scan, -10.0) < _REPEAT_S
         self._down[scan] = now
@@ -105,14 +113,16 @@ class Hotkeys:
     def _fire(self, name: str, raw: str, scan: int, now: float) -> None:
         held = {m for m, seen in self._held.items() if now - seen < _HELD_S}
         best = None
-        for modifiers, key, codes, always, action in self._bound:
+        for modifiers, key, codes, always, action, release in self._bound:
             if key not in (name, raw) and (scan not in codes or name in _KNOWN):
                 continue
             extra = held - modifiers - {"shift"}
             if modifiers <= self._held.keys() and (always or not extra):
                 if best is None or len(modifiers) > len(best[0]):
-                    best = (modifiers, action)
+                    best = (modifiers, action, release)
         if best:
+            if best[2]:
+                self._releases[scan] = best[2]
             best[1]()
 
 

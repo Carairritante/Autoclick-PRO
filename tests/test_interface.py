@@ -15,8 +15,8 @@ from core.macro_schema import MacroStep, StopCondition
 from core.ntfy_client import Monitor
 from core.scheduler import ScheduleRule
 from studio import dialogs, hotkeys as hotkeys_module
-from studio.pages.macro import block_problems
 from studio.pages.typing import preview
+from studio.review import block_problems
 from studio.schema import problem
 from studio.widgets import Btn, NumField, Sheet
 from tests.test_studio import make_app, make_window, qt, wait_until, write_slot  # noqa: F401
