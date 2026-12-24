@@ -763,7 +763,7 @@ class Collapse(Card):
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         if self.open:
-            QTimer.singleShot(0, self.refresh)
+            QTimer.singleShot(0, self, self.refresh)
 
     def refresh(self) -> None:
         """Recalcula a altura depois que o conteúdo muda de tamanho."""
@@ -1436,7 +1436,7 @@ class Sheet(QWidget):
             self.setGeometry(self._window.rect())
             self._layout_panel()
         elif obj is self._inner and event.type() == QEvent.Type.LayoutRequest:
-            QTimer.singleShot(0, self._relayout)
+            QTimer.singleShot(0, self, self._relayout)   # com `self`, não roda se o painel já sumiu
         return False
 
     def _relayout(self) -> None:

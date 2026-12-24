@@ -130,7 +130,7 @@ class _Key(_Line):
         self.field.completer().activated.connect(self.quiet)
         self.detect = Btn("Detectar", on_click=self._listen, tip="Aperte a tecla ou a combinação em vez de escrever")
         self._listening = False
-        self.form.app.listening_changed.connect(lambda on: None if on else self._set_listening(False), self)
+        self.form.app.listening_changed.connect(self._listening_changed)
         return [self.detect]
 
     def _listen(self) -> None:
@@ -139,6 +139,10 @@ class _Key(_Line):
             return
         self.form.app.listen_key(lambda key: self.form.put(**{self.name: key}))
         self._set_listening(True)
+
+    def _listening_changed(self, on: bool) -> None:
+        if not on:
+            self._set_listening(False)
 
     def _set_listening(self, on: bool) -> None:
         self._listening = on

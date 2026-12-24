@@ -307,6 +307,16 @@ def test_removing_asks_first(make_window):  # noqa: F811
     assert not app.hotstrings.get_all() and not app.stops
 
 
+def test_closed_panel_does_not_run_late_adjustments(make_window, capfd):  # noqa: F811
+    window = make_window()
+    sheet = dialogs.step_sheet(window, "wait").open()
+    sheet.form.put(delay_ms=5)
+    sheet.close_with(None)
+    hotkeys_valid(sheet)
+    QTest.qWait(20)
+    assert "already deleted" not in capfd.readouterr().err
+
+
 # ── campos ─────────────────────────────────────────────────────
 @pytest.mark.parametrize("low, high, empty, typed, fixed", [
     (1, 100, False, "", "1"), (1, 100, False, "0", "1"), (-500, 500, False, "", "0"), (50, 100, False, "7", "50"),
@@ -422,7 +432,7 @@ def test_phone_drawing_is_never_cut(make_window):  # noqa: F811
     window = make_window()
     window.go(5)
     page = window.pages.current
-    for width in (980, 1180):
+    for width in (980, 1180, 1600):      # sem a fonte do app, os textos dos testes são mais largos
         window.resize(width, 700)
         QApplication.processEvents()
         phone = page.phone

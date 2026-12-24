@@ -28,7 +28,7 @@ class SettingsPage(Page):
         self.stack.addStretch(1)
         self.app.prefs_changed.connect(self._show)
         self.app.listening_changed.connect(self._stop_waiting)
-        theme.changed.connect(lambda: self.mode.set(theme.mode))
+        theme.changed.connect(self._show_mode)
         self._show()
 
     # ── montagem ───────────────────────────────────────────────
@@ -166,6 +166,9 @@ class SettingsPage(Page):
                 "Continuar", second)
 
     # ── exibição ───────────────────────────────────────────────
+    def _show_mode(self) -> None:
+        self.mode.set(theme.mode)
+
     def _show(self) -> None:
         prefs = self.app.prefs
         self.sound.set(prefs.sound)
