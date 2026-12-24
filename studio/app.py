@@ -69,9 +69,6 @@ def run() -> int:
         window.welcome()
         if "--atualizado" in sys.argv:
             controller.toast.emit(f"Pronto! Agora você tem a versão {VERSION}.", "success")
-        missing = controller.missing_dependencies()
-        if missing:
-            controller.toast.emit("Falta instalar: " + ", ".join(missing), "warning")
 
     if not hidden:
         QTimer.singleShot(400, after_open)

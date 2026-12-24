@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 from core.engine import _parse_type_tokens
-from core.macro_schema import MacroStep, load_script
+from core.macro_schema import MacroStep, StopCondition, load_script, macrostep_from_dict
 from studio.hotkeys import parts
 from studio.schema import problem, stop_problem
 
@@ -15,6 +15,7 @@ from studio.schema import problem, stop_problem
 class Issue:
     text: str
     step: int = -1         # passo com o problema; -1 quando não é de um passo
+    reader: bool = False   # falta baixar a leitura de tela
 
 
 def block_problems(steps: list[MacroStep]) -> dict[int, str]:
@@ -75,6 +76,31 @@ def _missing(app, step: MacroStep) -> str:
     return ""
 
 
+def screen_uses(app, steps: list[MacroStep], stops: list[StopCondition], seen: tuple[str, ...] = ()) -> set[str]:
+    """O que o macro faz com a tela, contando os macros que ele chama: "image", "text", os dois ou nada."""
+    uses = {"image" for stop in stops if stop.enabled and stop.type == "image"}
+    for step in steps:
+        if step.action in ("image_click", "wait_image") or (step.action == "if" and step.cond_type == "image"):
+            uses.add("image")
+        elif step.action in ("click_text", "ocr_read"):
+            uses.add("text")
+        elif step.action == "call_macro" and step.call_target:
+            path = app.slot_path(step.call_target) if step.call_target_kind == "slot" else step.call_target
+            if path not in seen:
+                try:
+                    called = load_script(path)
+                except (OSError, TypeError, ValueError, AttributeError):
+                    continue        # _missing já avisa
+                uses |= screen_uses(app, [macrostep_from_dict(d) for d in called.macro_steps], [], (*seen, path))
+    return uses
+
+
+def missing_uses(driver, uses: set[str]) -> set[str]:
+    """Das leituras em `uses`, as que este computador ainda não consegue fazer."""
+    ready = {"image": driver.has_opencv, "text": driver.has_tesseract}
+    return {use for use in uses if not ready[use]()}
+
+
 def review(app) -> Iterator[Issue]:
     """Avisos sobre o macro aberto em `app` (Controller), na ordem dos passos."""
     from studio.controller import HOTKEYS
@@ -96,5 +122,7 @@ def review(app) -> Iterator[Issue]:
         for _other, other_text, other_key in keys[i + 1:]:
             if hotkey and hotkey == other_key:
                 yield Issue(f"A tecla {hotkey.upper()} serve para “{text}” e para “{other_text}”.")
-    if any(step.action in ("click_text", "ocr_read") for step in app.steps) and not app.driver.has_tesseract():
-        yield Issue("Falta instalar o leitor de texto da tela (Tesseract).")
+    missing = missing_uses(app.driver, screen_uses(app, app.steps, app.stops))
+    if missing:
+        names = " e ".join(name for use, name in (("image", "o OpenCV"), ("text", "o Tesseract")) if use in missing)
+        yield Issue(f"Falta instalar a leitura de tela ({names}).", reader=True)

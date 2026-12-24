@@ -9,9 +9,9 @@ from datetime import date, datetime
 from PySide6.QtCore import QDate, QPointF, QRectF, Qt, QTime, QTimer
 from PySide6.QtGui import QFontMetricsF, QGuiApplication, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractButton, QDateEdit, QFileDialog, QGridLayout, QLabel, QLineEdit, QPlainTextEdit,
-                               QTimeEdit, QWidget)
+                               QProgressBar, QTimeEdit, QWidget)
 
-from core import paths
+from core import paths, screen_reader
 from core.macro_schema import MacroStep
 from core.scheduler import ScheduleRule
 from core.targets import Target, get_browser_url_from_hwnd, get_foreground_window_info
@@ -62,6 +62,77 @@ class ReviewSheet(Sheet):
             self.add(label(f"E mais {len(issues) - self.SHOWN}.", "mut"))
         self.body.addStretch(1)
         self.buttons("Executar mesmo assim", cancel="Voltar")
+
+
+class ReaderSheet(Sheet):
+    """Oferece a leitura de tela, explica por que ela é à parte e baixa ali mesmo.
+
+    `why`: o que precisa dela. `then`: o que fazer depois de baixar, com o texto do botão.
+    `skip`: seguir sem baixar. Resultado: True depois de instalada.
+    """
+
+    def __init__(self, window, why: str = "", then: tuple[str, Callable[[], None]] | None = None,
+                 skip: Callable[[], None] | None = None) -> None:
+        super().__init__(window, "Baixar a leitura de tela?", 540)
+        self.app = window.app
+        self._then = then
+        size = screen_reader.package().size / 1e6
+        self._texts = [label(why)] if why else []
+        self._texts += [
+            label("Ela junta dois programas gratuitos: o OpenCV, que acha imagens, e o Tesseract, que lê textos.", "mut"),
+            label("Por que não vem junto? São programas grandes, e muitos macros não usam. Assim o app instala mais "
+                  "rápido, ocupa menos espaço e só liga a leitura quando um macro precisa.", "mut"),
+            label(f"São {size:.0f} MB, uma vez só. Depois funciona sem internet, e a leitura é feita no seu próprio "
+                  "computador.", "mut")]
+        self.status = label("", "mut")
+        self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(6)
+        for item in (*self._texts, self.status, self.bar):
+            self.add(item)
+        self.body.addStretch(1)
+        self.skip = Btn("Executar sem baixar", on_click=lambda: (self.cancel(), skip()))
+        self._can_skip = skip is not None
+        self.close_button = Btn(on_click=self.cancel)
+        self.footer.addWidget(self.skip)
+        self.footer.addWidget(self.close_button)
+        self.ok = self.buttons("Baixar", cancel="")
+        self.app.reader_changed.connect(self._show_state)
+        self._show_state()
+
+    def _show_state(self) -> None:
+        percent, error = self.app.reader_progress, self.app.reader_error
+        ready, busy = self.app.reader_ready(), percent is not None
+        for text in self._texts:
+            text.setVisible(not (ready or busy))
+        self.bar.setVisible(busy)
+        self.bar.setValue(percent or 0)
+        self.skip.setVisible(self._can_skip and not (ready or busy))
+        self.close_button.set_look("Fechar" if ready or busy else "Agora não")
+        self.close_button.setVisible(not ready or self._then is not None)
+        self.ok.setEnabled(not busy)
+        self.status.setVisible(bool(ready or busy or error))
+        if ready:
+            self.heading.setText("Leitura de tela instalada")
+            self.status.setText("Pronto! Ela só liga quando um macro usar.")
+            self.ok.set_look(self._then[0] if self._then else "Fechar")
+        elif busy:
+            self.heading.setText("Baixando a leitura de tela")
+            self.status.setText(f"{percent}%. Pode fechar este painel: o download continua."
+                                if percent < 100 else "Instalando…")
+            self.ok.set_look("Baixando…")
+        else:
+            self.heading.setText("Baixar a leitura de tela?")
+            self.status.setText(error)
+            self.ok.set_look("Tentar de novo" if error else "Baixar")
+
+    def accept(self) -> None:
+        if self.app.reader_ready():
+            self.close_with(True)
+            if self._then:
+                self._then[1]()
+        elif self.app.reader_progress is None:
+            self.app.download_reader()
 
 
 # ─────────────────────────────────────────────────────────────

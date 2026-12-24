@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import ctypes
-import hashlib
 import os
 import re
 import shutil
@@ -13,20 +12,13 @@ from dataclasses import dataclass
 import requests
 
 from core import paths
+from core.downloads import HEADERS, RELEASES, REPO, TIMEOUT, DownloadError, fetch
 from core.version import VERSION
 
-REPO = "Carairritante/Autoclick-PRO"
 LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
-DOWNLOADS = f"https://github.com/{REPO}/releases/download/"
 SETUP = "AutoClickPro-Setup.exe"
 # Só a barra de progresso, sem perguntas; /REABRIR é nosso (installer/setup.iss)
 SETUP_ARGS = ["/SILENT", "/NORESTART", "/REABRIR=1"]
-_HEADERS = {"User-Agent": "AutoClickPro"}
-_TIMEOUT = (10, 30)          # segundos para conectar e para cada leitura
-
-
-class UpdateError(Exception):
-    """Falha com uma mensagem pronta para mostrar."""
 
 
 @dataclass(frozen=True)
@@ -46,7 +38,7 @@ def _numbers(version: str) -> tuple[int, ...]:
 def latest() -> Release | None:
     """A versão publicada, se for mais nova que esta e o instalador já estiver pronto."""
     try:
-        answer = requests.get(LATEST, headers=_HEADERS, timeout=_TIMEOUT)
+        answer = requests.get(LATEST, headers=HEADERS, timeout=TIMEOUT)
         answer.raise_for_status()
         data = answer.json()
         version = data["tag_name"].removeprefix("v")
@@ -54,11 +46,11 @@ def latest() -> Release | None:
             return None
         for asset in data["assets"]:
             kind, _, digest = (asset.get("digest") or "").partition(":")
-            if asset["name"] == SETUP and kind == "sha256" and asset["browser_download_url"].startswith(DOWNLOADS):
+            if asset["name"] == SETUP and kind == "sha256" and asset["browser_download_url"].startswith(RELEASES):
                 return Release(version, asset["browser_download_url"], digest, int(asset["size"]), data["html_url"])
         return None
     except (requests.RequestException, KeyError, TypeError, ValueError, AttributeError) as exc:
-        raise UpdateError("Não consegui procurar a atualização. Confira a internet.") from exc
+        raise DownloadError("Não consegui procurar a atualização. Confira a internet.") from exc
 
 
 def _folder() -> str:
@@ -73,29 +65,7 @@ def clean() -> None:
 def download(release: Release, on_progress: Callable[[int], None]) -> str:
     """Baixa o instalador e confere se chegou inteiro e igual ao publicado. Devolve o caminho."""
     path = os.path.join(_folder(), SETUP)
-    found, received, shown = hashlib.sha256(), 0, 0
-    try:
-        os.makedirs(_folder(), exist_ok=True)
-        with requests.get(release.url, headers=_HEADERS, timeout=_TIMEOUT, stream=True) as answer, \
-                open(path, "wb") as f:
-            answer.raise_for_status()
-            for chunk in answer.iter_content(256 * 1024):
-                f.write(chunk)
-                found.update(chunk)
-                received += len(chunk)
-                percent = min(100, received * 100 // max(1, release.size))
-                if percent != shown:
-                    shown = percent
-                    on_progress(percent)
-    except requests.RequestException as exc:
-        clean()
-        raise UpdateError("A atualização não baixou. Confira a internet e tente de novo.") from exc
-    except OSError as exc:
-        clean()
-        raise UpdateError("Não consegui salvar a atualização. Veja se há espaço no disco.") from exc
-    if found.hexdigest() != release.sha256:
-        clean()
-        raise UpdateError("A atualização chegou com defeito e foi descartada. Tente de novo.")
+    fetch(release.url, path, release.sha256, release.size, on_progress)
     return path
 
 
@@ -107,4 +77,4 @@ def install(setup: str) -> None:
         subprocess.Popen([setup, *SETUP_ARGS], cwd=os.path.dirname(setup),
                          env=os.environ | {"PYINSTALLER_RESET_ENVIRONMENT": "1"})
     except OSError as exc:
-        raise UpdateError("O instalador não abriu. O antivírus pode ter bloqueado.") from exc
+        raise DownloadError("O instalador não abriu. O antivírus pode ter bloqueado.") from exc

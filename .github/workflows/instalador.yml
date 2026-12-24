@@ -59,7 +59,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: instalador
-          path: dist/AutoClickPro-Setup.exe
+          path: |
+            dist/AutoClickPro-Setup.exe
+            dist/AutoClickPro-Leitura.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -97,5 +99,5 @@ jobs:
       - name: Publicar
         if: steps.existing.outputs.new
         run: |
-          gh release create "$TAG" AutoClickPro-Setup.exe --target "$GITHUB_SHA" \
+          gh release create "$TAG" AutoClickPro-Setup.exe AutoClickPro-Leitura.zip --target "$GITHUB_SHA" \
             --title "AutoClick Pro ${TAG}" --notes-file installer/notas.md --generate-notes

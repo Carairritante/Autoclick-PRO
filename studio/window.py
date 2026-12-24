@@ -5,11 +5,11 @@ from PySide6.QtCore import QEvent, QObject, QRect, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
-from core import paths
+from core import paths, screen_reader
 from core.macro_schema import MacroStep
 from studio.capture import Capture, ClickDot, CountdownBubble, physical_rect
 from studio.controller import Controller, read_json, write_json
-from studio.dialogs import GallerySheet, ReviewSheet, WindowSheet, confirm, message
+from studio.dialogs import GallerySheet, ReaderSheet, ReviewSheet, WindowSheet, confirm, message
 from studio.pages.click import ClickPage
 from studio.pages.macro import MacroPage
 from studio.pages.phone import PhonePage
@@ -17,7 +17,7 @@ from studio.pages.schedule import SchedulePage
 from studio.pages.settings import SettingsPage
 from studio.pages.shortcuts import ShortcutsPage
 from studio.pages.typing import TypingPage
-from studio.review import Issue
+from studio.review import Issue, missing_uses, screen_uses
 from studio.theme import app_icon, color, font, stylesheet, theme
 from ui.templates import TEMPLATES
 from studio.widgets import Btn, Fader, Logo, Nav, PageStack, Sheet, StatusPill, Toast, box, col, label, row
@@ -186,11 +186,28 @@ class Window(QWidget):
     # ── antes, durante e depois do macro ───────────────────────
     def _show_issues(self, issues: list[Issue]) -> bool:
         """Mostra os avisos se a pessoa está nesta janela. Com o app atrás de um jogo, ninguém os veria."""
+        if any(issue.reader for issue in issues) and screen_reader.package():
+            uses = missing_uses(self.app.driver, screen_uses(self.app, self.app.steps, self.app.stops))
+            does = " e ".join(text for use, text in (("image", "procura uma imagem"), ("text", "lê um texto"))
+                              if use in uses)
+            # Sem ela o macro não faz o que devia: vale aparecer mesmo com outro programa na frente
+            self.bring_back()
+            self.offer_reader(f"Este macro {does} na tela. Para isso, o app precisa da leitura de tela.",
+                              ("Executar o macro", lambda: self.app.macro_running or self.app.toggle_macro()), self.app.run_without_reader)
+            return True
         if not self.isActiveWindow():
             return False
         if not self.findChildren(ReviewSheet):
             self.go(2)
             ReviewSheet(self, issues, self.pages.current.edit_step).open(lambda _yes: self.app.run_anyway(issues))
+        return True
+
+    def offer_reader(self, why: str = "", then=None, skip=None) -> bool:
+        """Oferece baixar a leitura de tela. False se não há o que baixar (app rodando pelo Python)."""
+        if screen_reader.package() is None:
+            return False
+        if not self.findChildren(ReaderSheet):
+            ReaderSheet(self, why, then, skip).open()
         return True
 
     def _make_way(self) -> bool:

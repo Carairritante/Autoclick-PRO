@@ -1425,6 +1425,7 @@ class Sheet(QWidget):
         layout = self.body
         inner_height = (layout.heightForWidth(width) if layout.hasHeightForWidth()
                         else layout.sizeHint().height())
+        inner_height = max(inner_height, self._scroll.minimumSizeHint().height())   # texto curto não espreme os botões
         wanted = inner_height + self.panel.layout().sizeHint().height() - self._scroll.sizeHint().height()
         height = min(wanted + 2, self.height() - 32)
         shift = round(16 * (1 - self._show.value))

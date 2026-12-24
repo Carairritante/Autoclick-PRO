@@ -5,7 +5,7 @@ import os
 
 from PySide6.QtWidgets import QFileDialog, QLineEdit
 
-from core import paths
+from core import paths, screen_reader
 from core.version import VERSION
 from studio.controller import HOTKEYS
 from studio.dialogs import confirm, message, pix_sheet
@@ -20,7 +20,7 @@ class SettingsPage(Page):
         super().__init__("Ajustes", "Deixe o app do seu jeito.")
         self.window_, self.app = window, window.app
         left = box(col(self._look_card(), self._keys_card(), 1, spacing=14))
-        right = box(col(self._profiles_card(), self._extras_card(), self._about_card(), 1, spacing=14))
+        right = box(col(self._profiles_card(), self._extras_card(), self._reader_card(), self._about_card(), 1, spacing=14))
         columns = row(left, right, spacing=18)
         columns.setStretch(0, 1)
         columns.setStretch(1, 1)
@@ -29,6 +29,7 @@ class SettingsPage(Page):
         self.app.prefs_changed.connect(self._show)
         self.app.listening_changed.connect(self._stop_waiting)
         self.app.update_changed.connect(self._show_update)
+        self.app.reader_changed.connect(self._show_reader)
         theme.changed.connect(self._show_mode)
         self._show()
 
@@ -77,6 +78,11 @@ class SettingsPage(Page):
         self.roblox.changed.connect(self.app.set_multi_roblox)
         return Card("Extras", self.roblox, Btn("Ver exemplos prontos", icon="book",
                                                on_click=self.window_.open_gallery))
+
+    def _reader_card(self) -> Card:
+        self.reader_state = label("", "small")
+        self.reader_get = Btn("Baixar", icon="down", on_click=self.window_.offer_reader)
+        return Card("Leitura de tela", self.reader_state, row(self.reader_get, 1))
 
     def _about_card(self) -> Card:
         self.updates = SwitchLine("Avisar quando sair versão nova")
@@ -184,7 +190,16 @@ class SettingsPage(Page):
         self.look.set_look(f"Atualizar para a {release.version}" if release else "Procurar atualização")
         self.look.setEnabled(self.app.update_progress is None)
 
+    def _show_reader(self) -> None:
+        ready, percent = self.app.reader_ready(), self.app.reader_progress
+        self.reader_state.setText(
+            "Instalada. Acha imagens e lê textos na tela, e só liga quando um macro usa." if ready else
+            "Acha imagens e lê textos na tela. Baixe só se os seus macros forem usar.")
+        self.reader_get.setVisible(not ready and screen_reader.package() is not None)
+        self.reader_get.set_look("Baixar" if percent is None else f"Baixando {percent}%")
+
     def _show(self) -> None:
+        self._show_reader()
         prefs = self.app.prefs
         self.updates.set(prefs.check_updates)
         self.sound.set(prefs.sound)

@@ -9,7 +9,6 @@ from __future__ import annotations
 import base64
 import ctypes
 import functools
-import glob
 import io
 import os
 import re
@@ -19,38 +18,9 @@ from typing import Callable, Tuple
 
 import pyautogui
 
-from core.paths import APP_DIR
+from core import screen_reader
 from core.windows import list_visible_windows
 
-
-def _autodetect_tesseract() -> None:
-    """Procura tesseract.exe em locais comuns e configura pytesseract.
-
-    O instalador já traz um, na pasta do app. Se o PC tiver outro com mais
-    idiomas, usa o do PC.
-    """
-    candidates = [
-        os.path.join(APP_DIR, "tesseract", "tesseract.exe"),
-        r"C:\Program Files\Tesseract-OCR\tesseract.exe",
-        r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
-    ]
-    local_app = os.environ.get("LOCALAPPDATA", "")
-    if local_app:
-        candidates.append(os.path.join(local_app, "AutoClickPro", "tesseract", "tesseract.exe"))
-
-    def languages(path: str) -> int:
-        return len(glob.glob(os.path.join(os.path.dirname(path), "tessdata", "*.traineddata")))
-
-    found = [path for path in candidates if os.path.exists(path)]
-    if found:
-        try:
-            import pytesseract
-            pytesseract.pytesseract.tesseract_cmd = max(found, key=languages)   # no empate, o do app
-        except ImportError:
-            pass
-
-
-_autodetect_tesseract()
 
 # ── Flags de mouse para user32.SendInput (INPUT_MOUSE) ────────────────────────
 _INPUT_MOUSE           = 0        # windll: tipo de input mouse
@@ -880,15 +850,8 @@ class WindowsDriver:
             _user32.CloseClipboard()
 
     def has_opencv(self) -> bool:
-        """True se opencv-python (cv2) estiver instalado.
-
-        image_click, if com imagem e condição de parada por imagem precisam dele.
-        """
-        try:
-            import cv2  # noqa: F401
-            return True
-        except ImportError:
-            return False
+        """True se o OpenCV estiver instalado: sem ele não dá para achar imagens."""
+        return screen_reader.finds_images()
 
     def virtual_screen(self) -> tuple[int, int, int, int]:
         """(left, top, width, height) da área que cobre todos os monitores.
@@ -922,7 +885,7 @@ class WindowsDriver:
         timeout_ms=0 = uma única tentativa; >0 = retry até encontrar ou timeout.
         region: (x, y, w, h) limita a busca a uma área; None = todos os monitores.
         Devolve o ponto MAIS parecido, não o primeiro que passa do limite: com
-        dois botões parecidos na tela, clica no certo. Requer opencv-python.
+        dois botões parecidos na tela, clica no certo. Requer a leitura de tela.
         """
         if not image_data_b64:
             return None
@@ -966,7 +929,7 @@ class WindowsDriver:
         if image is None:
             return ""
         try:
-            import pytesseract
+            pytesseract = screen_reader.tesseract()
             config = ""
             if whitelist:
                 # Escapa aspas pra não quebrar a config string
@@ -1005,10 +968,7 @@ class WindowsDriver:
         if not text.strip():
             return None
         try:
-            import pytesseract
-        except ImportError:
-            return None
-        try:
+            pytesseract = screen_reader.tesseract()
             img = self.grab_screen(region)
             ox, oy = (int(v) for v in (region or self.virtual_screen())[:2])
             # image_to_data retorna dict com listas paralelas:
@@ -1077,13 +1037,8 @@ class WindowsDriver:
                 yield min(conf for *_, conf in hit), [i for _, i, _ in hit]
 
     def has_tesseract(self) -> bool:
-        """True se pytesseract conseguir invocar o binário do Tesseract."""
-        try:
-            import pytesseract
-            pytesseract.get_tesseract_version()
-            return True
-        except Exception:
-            return False
+        """True se o Tesseract estiver instalado: sem ele não dá para ler textos."""
+        return screen_reader.reads_text()
 
     def set_dark_mode(self, hwnd: int, enable: bool = True) -> None:
         """Aplica/remove barra de título escura à janela via DWM.

@@ -12,6 +12,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from core import paths, updates
+from core.downloads import RELEASES, DownloadError
 from core.engine import SequentialRunner
 from core.macro_schema import MacroStep, StopCondition
 from core.version import VERSION
@@ -44,7 +45,7 @@ def test_review_finds_what_is_missing(make_app):  # noqa: F811
     found = texts(app)
     for part in ("Passo 1: falta escolher a imagem.", "Passo 2: falta o “Fim do se”.",
                  "Passo 3: o perfil 2 está vazio.", "Passo 4: o destino foi removido.",
-                 "Parar sozinho, “Fim”: falta escolher a imagem.", "Falta instalar o leitor de texto da tela (Tesseract)."):
+                 "Parar sozinho, “Fim”: falta escolher a imagem.", "Falta instalar a leitura de tela (o Tesseract)."):
         assert part in found
     assert len(found) == 6
 
@@ -212,7 +213,7 @@ def test_start_button_explains_the_hold_mode(make_window):  # noqa: F811
 SETUP = b"instalador" * 1000
 
 
-def answer(tag="v99.0.0", digest=None, name=updates.SETUP, url=updates.DOWNLOADS + "v99.0.0/x.exe"):
+def answer(tag="v99.0.0", digest=None, name=updates.SETUP, url=RELEASES + "v99.0.0/x.exe"):
     digest = digest or "sha256:" + hashlib.sha256(SETUP).hexdigest()
     return {"tag_name": tag, "html_url": "https://exemplo", "assets": [
         {"name": name, "digest": digest, "size": len(SETUP), "browser_download_url": url}]}
@@ -244,7 +245,7 @@ def test_only_a_newer_and_complete_release_counts(github):
         github.data = data
         assert updates.latest() is None
     github.data = None
-    with pytest.raises(updates.UpdateError):
+    with pytest.raises(DownloadError):
         updates.latest()
 
 
@@ -259,7 +260,7 @@ def test_a_damaged_download_is_thrown_away(github):
         assert f.read() == SETUP
     assert seen[-1] == 100 and seen == sorted(set(seen))
     github.body = SETUP[:-1] + b"x"
-    with pytest.raises(updates.UpdateError):
+    with pytest.raises(DownloadError):
         updates.download(release, seen.append)
     assert not os.path.exists(path)
 

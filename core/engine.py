@@ -95,7 +95,7 @@ def _number_from_ocr(text: str) -> int | float:
     return int(value) if value.is_integer() else value
 
 
-_NO_TESSERACT = "Falta o Tesseract: o macro não consegue ler textos da tela."
+_NO_TESSERACT = "O macro não consegue ler textos da tela. Baixe a leitura de tela em Ajustes."
 _WINDOW_CLOSED = "A janela escolhida foi fechada."
 
 
@@ -906,7 +906,7 @@ class SequentialRunner(_WorkerLoop):
             ctx.last_match = found
         else:
             self._warn_if_missing(ctx, self._driver.has_opencv,
-                                  "Falta o OpenCV: o macro não consegue achar imagens.")
+                                  "O macro não consegue achar imagens. Baixe a leitura de tela em Ajustes.")
         return found
 
     def _point(self, step, target_hwnd: int, second: bool = False) -> tuple[int | None, int | None]:
