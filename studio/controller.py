@@ -18,7 +18,8 @@ import keyboard
 import pyautogui
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from core import multi_roblox, paths, updates
+from core import multi_roblox, paths, screen_reader, updates
+from core.downloads import DownloadError
 from core.driver import WindowsDriver
 from core.engine import MacroRunner
 from core.files import read_json, set_aside, write_json
@@ -72,6 +73,7 @@ class Controller(QObject):
     toast = Signal(str, str)               # texto e nível: info, success, warning, error
     tray_note = Signal(str, str)           # aviso na bandeja: texto e título
     update_changed = Signal()              # saiu versão nova ou o download andou
+    reader_changed = Signal()              # o download da leitura de tela andou, terminou ou falhou
     update_started = Signal()              # o instalador abriu: hora de fechar o app
 
     AUTOSAVE_MS = 15_000
@@ -128,6 +130,8 @@ class Controller(QObject):
         self._accepted: set[Issue] = set()
         self.release: updates.Release | None = None      # versão mais nova que esta
         self.update_progress: int | None = None          # % baixada; None fora de uma atualização
+        self.reader_progress: int | None = None          # % baixada da leitura de tela; None quando parada
+        self.reader_error = ""
         self._update_timer = QTimer(self, interval=self.UPDATE_CHECK_MS)
         self._update_timer.timeout.connect(self.look_for_updates)
         self._stop_after = QTimer(self, singleShot=True)
@@ -225,17 +229,6 @@ class Controller(QObject):
         setattr(self, counter, getattr(self, counter) + 1)
         run = getattr(self, counter)
         return lambda: self.post(lambda: fn() if run == getattr(self, counter) else None)
-
-    def missing_dependencies(self) -> list[str]:
-        missing = []
-        for check, name in ((self.driver.has_opencv, "OpenCV (passos com imagem)"),
-                            (self.driver.has_tesseract, "Tesseract (ler texto da tela)")):
-            try:
-                if not check():
-                    missing.append(name)
-            except Exception:
-                pass
-        return missing
 
     # ─────────────────────────────────────────────────────────────
     # Clicar
@@ -474,6 +467,12 @@ class Controller(QObject):
         self._accepted.update(issues)
         if not self.macro_running:
             self.start_macro()
+
+    def run_without_reader(self) -> None:
+        """Executa sem a leitura de tela. Os outros avisos, se houver, ainda aparecem."""
+        self._accepted.update(issue for issue in review(self) if issue.reader)
+        if not self.macro_running:
+            self.toggle_macro()
 
     def _sync_runner(self) -> None:
         """Se o motor já terminou sem avisar, não deixa o botão preso em "Parar"."""
@@ -1075,7 +1074,7 @@ class Controller(QObject):
             updates.clean()
             try:
                 found = updates.latest()
-            except updates.UpdateError as exc:
+            except DownloadError as exc:
                 if asked:
                     self.post(lambda why=str(exc): self.toast.emit(why, "error"))
                 return
@@ -1108,7 +1107,7 @@ class Controller(QObject):
                 setup = updates.download(
                     release, lambda percent: self._post_latest("atualização", self._set_update_progress, percent))
                 updates.install(setup)
-            except updates.UpdateError as exc:
+            except DownloadError as exc:
                 self.post(lambda why=str(exc): self._update_failed(why))
             else:
                 self.post(self.update_started.emit)
@@ -1122,6 +1121,35 @@ class Controller(QObject):
     def _update_failed(self, why: str) -> None:
         self._set_update_progress(None)
         self.toast.emit(why, "error")
+
+    # ─────────────────────────────────────────────────────────────
+    # Leitura de tela: opcional, baixada só por quem quer
+    # ─────────────────────────────────────────────────────────────
+    def reader_ready(self) -> bool:
+        return self.driver.has_opencv() and self.driver.has_tesseract()
+
+    def download_reader(self) -> None:
+        if self.reader_progress is not None:
+            return
+        self._set_reader(0)
+
+        def work() -> None:
+            why = ""
+            try:
+                screen_reader.download(lambda percent: self._post_latest("leitura", self._set_reader, percent))
+            except DownloadError as exc:
+                why = str(exc)
+            self.post(lambda: self._reader_done(why))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _set_reader(self, percent: int | None, why: str = "") -> None:
+        self.reader_progress, self.reader_error = percent, why
+        self.reader_changed.emit()
+
+    def _reader_done(self, why: str) -> None:
+        self._set_reader(None, why)
+        self.toast.emit(why or "Leitura de tela instalada.", "error" if why else "success")
 
     # ─────────────────────────────────────────────────────────────
     # Desinstalar

@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QGridLayout
 from core.ntfy_client import Monitor
 from studio.dialogs import confirm, item_sheet, qr_sheet
 from studio.remote import COMMANDS
+from studio.review import missing_uses
 from studio.schema import EVENTS, MONITOR_FIELDS, monitor_problem
 from studio.widgets import (Btn, Card, Collapse, Empty, Page, PhoneMock, RuleRow, SwitchLine, box, clear, col, label,
                             row)
@@ -85,6 +86,7 @@ class PhonePage(Page):
         monitors = self.app.ntfy.get_monitors()
 
         def save(result: Monitor) -> None:
+            self._offer_reader(result)
             if index is None:
                 self._save([*monitors, result])
             else:
@@ -92,6 +94,10 @@ class PhonePage(Page):
 
         item_sheet(self.window_, "Novo aviso" if index is None else "Editar aviso", MONITOR_FIELDS, Monitor,
                    None if index is None else monitors[index], monitor_problem).open(save)
+
+    def _offer_reader(self, monitor: Monitor) -> None:
+        if monitor.enabled and missing_uses(self.app.driver, {monitor.trigger_type} & {"image", "text"}):
+            self.window_.offer_reader("Este aviso olha o que aparece na tela. Para isso, o app precisa da leitura de tela.")
 
     def _remove(self, index: int) -> None:
         name = self.app.ntfy.get_monitors()[index].name or "Aviso sem nome"
@@ -104,6 +110,7 @@ class PhonePage(Page):
         self._toggling = True
         self._save(monitors)
         self._toggling = False
+        self._offer_reader(monitors[index])
 
     @staticmethod
     def _describe(m: Monitor) -> str:

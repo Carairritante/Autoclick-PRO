@@ -1,5 +1,6 @@
 ﻿# Testa dist\AutoClickPro-Setup.exe de ponta a ponta: instalar por cima da versão
-# antiga, abrir, atualizar com o app aberto e desinstalar mantendo os perfis.
+# antiga, abrir, baixar a leitura de tela, atualizar com o app aberto, desinstalar
+# mantendo os perfis e atualizar da 2.10.0, que trazia a leitura de tela junto.
 #
 # APAGA a instalação e os perfis deste usuário do Windows. Feito para a máquina
 # descartável do GitHub; por isso só roda com -MaquinaDescartavel.
@@ -10,6 +11,7 @@ if (-not $MaquinaDescartavel) { throw "Este teste apaga os perfis do usuário. L
 $setup = (Resolve-Path "dist\AutoClickPro-Setup.exe").Path
 $app = "$env:LOCALAPPDATA\Programs\AutoClick Pro"
 $exe = "$app\AutoClickPro.exe"
+$reader = "$app\leitura"
 $old = "$env:LOCALAPPDATA\AutoClickPro"
 $desktop = [Environment]::GetFolderPath("Desktop") + "\AutoClick Pro.lnk"
 $menu = [Environment]::GetFolderPath("Programs") + "\AutoClick Pro.lnk"
@@ -21,10 +23,22 @@ function Check([string]$What, [bool]$Ok) {
     Write-Host "OK  $What"
 }
 
-function Run-Setup([string]$Tasks) {
-    $p = Start-Process $setup "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$PWD\dist\setup.log`" /TASKS=`"$Tasks`"" -PassThru
+function Run-Setup([string]$Tasks, [string]$Extra = "", [string]$File = $setup) {
+    $p = Start-Process $File "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$PWD\dist\setup.log`" /TASKS=`"$Tasks`" $Extra" -PassThru
     if (-not $p.WaitForExit(300000)) { throw "O instalador travou" }
     Check "instalador terminou sem erro (código $($p.ExitCode))" ($p.ExitCode -eq 0)
+}
+
+# O próprio app confere as peças dele (core/selfcheck.py)
+function Check-Parts([bool]$Reader) {
+    Remove-Item dist\verificacao.txt -ErrorAction SilentlyContinue
+    $p = Start-Process $exe "--verificar `"$PWD\dist\verificacao.txt`"" -PassThru
+    $ended = $p.WaitForExit(180000)
+    $found = if (Test-Path dist\verificacao.txt) { Get-Content dist\verificacao.txt -Encoding UTF8 }
+    $found | Write-Host
+    Check "todas as peças funcionam" ($ended -and $p.ExitCode -eq 0)
+    Check "leitura de tela instalada: $Reader" (($Reader -eq (Test-Path $reader)) -and
+        ($Reader -eq [bool]($found -match "busca de imagem")) -and ($Reader -eq [bool]($found -match "em português")))
 }
 
 # A chave Run pode nem existir em um Windows recém-criado
@@ -54,7 +68,8 @@ foreach ($folder in "core", "studio", "ui", "assets", "profiles") {
 }
 foreach ($file in "AutoClickPro.py", "requirements.txt", "desinstalar.bat") { Set-Content "$old\$file" "x" }
 Set-Content "$old\profiles\slot1.json" '{"meu": "macro"}'
-Run-Setup "desktopicon"
+# Endereço que não responde: a instalação tem de continuar sem a leitura de tela
+Run-Setup "desktopicon,leitura" "/LEITURA=http://127.0.0.1:1/nada.zip"
 Check "programa instalado" (Test-Path $exe)
 Check "atalhos criados" ((Test-Path $desktop) -and (Test-Path $menu))
 Check "programa antigo removido" (-not ((Test-Path "$old\AutoClickPro.py") -or (Test-Path "$old\core") -or (Test-Path "$old\desinstalar.bat")))
@@ -62,10 +77,7 @@ Check "perfil mantido" ((Get-Content "$old\profiles\slot1.json") -eq '{"meu": "m
 Check "não abre com o Windows sem pedir" (-not (Startup-Entry))
 
 Write-Host "`n== Peças do programa"
-$p = Start-Process $exe "--verificar `"$PWD\dist\verificacao.txt`"" -PassThru
-$ended = $p.WaitForExit(180000)
-if (Test-Path dist\verificacao.txt) { Get-Content dist\verificacao.txt -Encoding UTF8 | Write-Host }
-Check "todas as peças funcionam" ($ended -and $p.ExitCode -eq 0)
+Check-Parts $false
 
 Write-Host "`n== Abrir"
 Start-Process $exe
@@ -74,14 +86,19 @@ Start-Sleep 4
 Screenshot "app"
 Check "sem erros ao abrir" ((App-Process) -and -not (Test-Path "$old\error.log"))
 
-Write-Host "`n== Atualizar com o app aberto"
+Write-Host "`n== Atualizar com o app aberto e baixar a leitura de tela"
+$server = Start-Process python "-m http.server 8123 --bind 127.0.0.1 --directory dist" -PassThru -WindowStyle Hidden
+Start-Sleep 3
 Remove-Item "$old\profiles\session.json" -ErrorAction SilentlyContinue
 Set-Content "$app\_internal\sobra.txt" "x"
-Run-Setup "desktopicon,startup"
+Run-Setup "desktopicon,startup,leitura" "/LEITURA=http://127.0.0.1:8123/AutoClickPro-Leitura.zip"
+Stop-Process $server.Id
 Check "app fechado" (-not (App-Process))
 Check "app salvou antes de fechar" (Test-Path "$old\profiles\session.json")
 Check "sobras da versão anterior removidas" (-not (Test-Path "$app\_internal\sobra.txt"))
 Check "abre com o Windows" ((Startup-Entry) -eq "`"$exe`" --bandeja")
+
+Check-Parts $true
 
 Write-Host "`n== Abrir escondido, como ao ligar o Windows"
 Start-Process $exe "--bandeja"
@@ -98,6 +115,7 @@ Check "instalador terminou sem perguntar nada" ($p.WaitForExit(300000) -and $p.E
 Check "app reaberto sozinho" (Wait-Until { (App-Process).MainWindowTitle -like "AutoClick Pro*" })
 Check "é o app novo" (@(App-Process).Count -eq 1 -and (App-Process).Id -ne $before)
 Check "continua abrindo com o Windows" ((Startup-Entry) -eq "`"$exe`" --bandeja")
+Check "leitura de tela mantida" (Test-Path "$reader\cv2")
 Check "atalhos mantidos" ((Test-Path $desktop) -and (Test-Path $menu))
 
 Write-Host "`n== Desinstalar com o app aberto"
@@ -106,6 +124,16 @@ Check "programa removido" (Wait-Until { -not (Test-Path $exe) })
 Check "pasta e atalhos removidos" (Wait-Until { -not ((Test-Path $app) -or (Test-Path $desktop) -or (Test-Path $menu)) } 20)
 Check "não abre mais com o Windows" (-not (Startup-Entry))
 Check "perfil mantido" ((Get-Content "$old\profiles\slot1.json") -eq '{"meu": "macro"}')
+
+Write-Host "`n== Atualizar da 2.10.0, sem baixar nada"
+Invoke-WebRequest "https://github.com/Carairritante/Autoclick-PRO/releases/download/v2.10.0/AutoClickPro-Setup.exe" -OutFile dist\antigo.exe -UseBasicParsing
+Run-Setup "" "" (Resolve-Path dist\antigo.exe).Path
+Check "a 2.10.0 traz a leitura junto" (Test-Path "$app\tesseract\tesseract.exe")
+Run-Setup "" "/LEITURA=http://127.0.0.1:1/nada.zip"
+Check-Parts $true
+Check "sem cópia repetida" (-not ((Test-Path "$app\tesseract") -or (Test-Path "$app\_internal\cv2")))
+Start-Process "$app\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"
+Check "tudo removido" (Wait-Until { -not (Test-Path $app) })
 
 Write-Host "`n== Foto da primeira tela do instalador"
 Start-Process $setup

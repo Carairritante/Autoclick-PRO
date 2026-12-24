@@ -6,6 +6,7 @@ Execute: python AutoClickPro.py             (interface Estúdio, em studio/)
          --bandeja    abre escondido, ao lado do relógio (usado ao ligar o Windows)
          --atualizado abre avisando que a atualização deu certo (usado pelo instalador)
          --fechar     fecha o app que estiver aberto (usado pelo instalador)
+         --instalar-leitura pacote.zip  instala a leitura de tela que o instalador baixou
          --verificar  confere se a instalação está completa (core/selfcheck.py)
 Build:   python build.py
 """
@@ -108,6 +109,10 @@ if __name__ == "__main__":
     if "--verificar" in sys.argv:
         from core.selfcheck import run as verify
         sys.exit(verify(sys.argv[sys.argv.index("--verificar") + 1]))
+    if "--instalar-leitura" in sys.argv:
+        from core.screen_reader import install
+        install(sys.argv[sys.argv.index("--instalar-leitura") + 1])
+        sys.exit(0)
     _mutex = _acquire_single_instance_lock()
 
     try:

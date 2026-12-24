@@ -201,6 +201,8 @@ def stylesheet() -> str:
         padding: 4px; outline: none; selection-background-color: {C['field']};
         selection-color: {C['ink']}; }}
     QComboBox QAbstractItemView::item {{ min-height: 32px; padding: 0 8px; }}
+    QProgressBar {{ background: {C['field']}; border: none; border-radius: 3px; }}
+    QProgressBar::chunk {{ background: {C['acc']}; border-radius: 3px; }}
     QMenu {{ background: {C['card']}; border: 1px solid {C['line2']}; padding: 6px; }}
     QMenu::item {{ padding: 8px 18px; border-radius: 6px; }}
     QMenu::item:selected {{ background: {C['field']}; }}

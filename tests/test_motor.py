@@ -156,7 +156,7 @@ def test_missing_programs_are_reported(driver):
     driver.find_image_on_screen = driver.find_text_on_screen = lambda *a, **k: None
     warnings = finish(driver, [MacroStep("image_click", image_data="x", image_timeout_ms=0),
                                MacroStep("click_text", text_to_find="ok")], reps=3)
-    assert len(warnings) == 2 and "OpenCV" in warnings[0] and "Tesseract" in warnings[1]
+    assert len(warnings) == 2 and "imagens" in warnings[0] and "textos" in warnings[1]
 
 
 def test_clicks_stop_when_the_window_closes(driver):

@@ -50,9 +50,10 @@ Name: "ptbr"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Criar atalho na Área de Trabalho"
 Name: "startup"; Description: "Abrir junto com o Windows, escondido ao lado do relógio"; Flags: unchecked
+Name: "leitura"; Description: "Baixar a leitura de tela ({#ReaderMB} MB), para macros que acham imagens ou leem textos. Se não souber, deixe sem marcar: o app oferece quando precisar."; Flags: unchecked; Check: not HasReader
 
 [InstallDelete]
-; Sobras da versão anterior deste instalador
+; Sobras da versão anterior deste instalador. A pasta leitura\ fica (core/screen_reader.py).
 Type: filesandordirs; Name: "{app}\_internal"
 Type: filesandordirs; Name: "{app}\tesseract"
 ; Programa antigo do instalar.bat. A pasta profiles\ fica.
@@ -82,12 +83,16 @@ Root: HKCU; Subkey: "{#RunKey}"; ValueType: string; ValueName: "AutoClickPro"; V
 Root: HKCU; Subkey: "{#RunKey}"; ValueType: none; ValueName: "AutoClickPro"; Flags: deletevalue; Tasks: not startup
 
 [Run]
+Filename: "{app}\{#Exe}"; Parameters: "--instalar-leitura ""{tmp}\leitura.zip"""; StatusMsg: "Instalando a leitura de tela..."; Check: ReaderDownloaded
 Filename: "{app}\{#Exe}"; Description: "Abrir o {#Name}"; Flags: nowait postinstall skipifsilent
 ; Atualização pedida dentro do app (core/updates.py)
 Filename: "{app}\{#Exe}"; Parameters: "--atualizado"; Flags: nowait; Check: ReopenApp
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{#OldDir}\atualizacao"
+; Pode ter sido baixada pelo app, fora do registro do instalador
+Type: filesandordirs; Name: "{app}\leitura"
+Type: filesandordirs; Name: "{app}\leitura.novo"
 
 [Code]
 const
@@ -96,6 +101,7 @@ const
 
 var
   OldInstall, OldPin: Boolean;
+  DownloadPage: TDownloadWizardPage;
 
 function HadOldInstall: Boolean;
 begin
@@ -143,6 +149,59 @@ begin
   Sleep(500);  // o Windows ainda solta os arquivos por um instante
 end;
 
+// Já está neste computador? Até a versão 2.10 ela vinha junto com o app.
+function HasReader: Boolean;
+begin
+  Result := DirExists(WizardDirValue + '\leitura') or FileExists(WizardDirValue + '\tesseract\tesseract.exe');
+end;
+
+function ReaderDownloaded: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{tmp}\leitura.zip'));
+end;
+
+procedure InitializeWizard;
+begin
+  DownloadPage := CreateDownloadPage('Baixando a leitura de tela',
+    'Ela acha imagens e lê textos na tela. Se preferir, cancele e baixe depois, no app.', nil);
+end;
+
+// Quem atualiza da versão 2.10 ou anterior continua com o que já tinha, sem baixar de novo
+procedure KeepReader;
+var
+  App: String;
+begin
+  App := ExpandConstant('{app}');
+  if DirExists(App + '\leitura') or not DirExists(App + '\_internal\cv2') or
+     not FileExists(App + '\tesseract\tesseract.exe') then
+    Exit;
+  if CreateDir(App + '\leitura') then
+    if not (RenameFile(App + '\_internal\cv2', App + '\leitura\cv2') and
+            RenameFile(App + '\tesseract', App + '\leitura\tesseract')) then
+      DelTree(App + '\leitura', True, True, True);   // o app oferece o download quando precisar
+end;
+
+// Sem internet, a instalação continua: o app oferece o download quando precisar.
+procedure DownloadReader;
+begin
+  DownloadPage.Clear;
+  // /LEITURA= troca o endereço, para testar uma versão ainda não publicada (testar.ps1)
+  DownloadPage.Add(ExpandConstant('{param:LEITURA|{#ReaderUrl}}'), 'leitura.zip', '{#ReaderHash}');
+  DownloadPage.Show;
+  try
+    try
+      DownloadPage.Download;
+    except
+      Log('Leitura de tela não baixada: ' + GetExceptionMessage);
+      if not DownloadPage.AbortedByUser then
+        SuppressibleMsgBox('A leitura de tela não baixou. O AutoClick Pro será instalado sem ela.' + #13#10#13#10 +
+          'Quando um macro precisar, o próprio app oferece o download.', mbInformation, MB_OK, IDOK);
+    end;
+  finally
+    DownloadPage.Hide;
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
@@ -157,6 +216,9 @@ begin
       Result := 'O AutoClick Pro está aberto. Feche o app e instale de novo.';
       Exit;
     end;
+  KeepReader;
+  if WizardIsTaskSelected('leitura') and not HasReader and not ReopenApp then
+    DownloadReader;
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);

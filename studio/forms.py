@@ -354,7 +354,9 @@ class _Region(_Control):
             self.result.setText("Selecione a região primeiro.")
             return
         if not driver.has_tesseract():
-            self.result.setText("O Tesseract OCR não está instalado: github.com/UB-Mannheim/tesseract/wiki")
+            offered = self.form.window_.offer_reader("Para testar, o app precisa da leitura de tela.")
+            self.result.setText("Falta baixar a leitura de tela." if offered else
+                                "O Tesseract OCR não está instalado: github.com/UB-Mannheim/tesseract/wiki")
             return
         self.result.setText("Lendo…")
 

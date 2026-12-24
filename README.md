@@ -67,8 +67,9 @@ Novo step que monitora um pixel específico da tela a 200Hz e age no instante em
 
 ### [⬇ Baixar o AutoClickPro-Setup.exe](https://github.com/Carairritante/Autoclick-PRO/releases/latest/download/AutoClickPro-Setup.exe)
 
-Dê dois cliques no arquivo, escolha os atalhos e clique em **Instalar**. Não precisa de Python, de internet nem de administrador, e a leitura de texto da tela (OCR) já vem junto.
+Dê dois cliques no arquivo, escolha os atalhos e clique em **Instalar**. Não precisa de Python, de internet nem de administrador.
 
+- **Macros que acham imagens ou leem textos (OCR)** precisam da leitura de tela (OpenCV e Tesseract), que é um download à parte. Marque a opção na instalação, ou deixe para depois: o app oferece quando um macro precisar, e também em **Ajustes → Leitura de tela**.
 - **"O Windows protegeu o computador"?** O instalador ainda não tem assinatura digital. Clique em **Mais informações** → **Executar assim mesmo**.
 - **Já usa o app?** Instale por cima, mesmo se a sua versão veio do `instalar.bat`. Seus perfis continuam.
 - **Versões novas:** a partir da 2.10, o app avisa quando sai uma e instala com um clique, em **Atualizar**. Dá para desligar o aviso em **Ajustes → Sobre**.

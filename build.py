@@ -5,18 +5,23 @@ Uso:   pip install -r requirements-build.txt
        python build.py
 Saída: dist/AutoClickPro/            o programa, que já roda sem Python
        dist/AutoClickPro-Setup.exe   o instalador
+       dist/AutoClickPro-Leitura.zip a leitura de tela, baixada só por quem quiser (core/screen_reader.py)
 
 Precisa do Inno Setup 6 (jrsoftware.org) e do 7-Zip (7-zip.org).
 O GitHub faz tudo isto sozinho: .github/workflows/instalador.yml
 """
 import hashlib
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import urllib.request
+import zipfile
 
+from core.downloads import RELEASES
+from core.screen_reader import PACKAGE
 from core.version import VERSION
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -96,10 +101,11 @@ def build_program(work: str) -> None:
                 os.remove(os.path.join(folder, name))
 
 
-def add_tesseract(work: str) -> None:
-    """Inclui o leitor de texto da tela, com inglês e português."""
+def build_reader(work: str) -> tuple[str, int]:
+    """Separa a leitura de tela do app em um pacote à parte. Devolve o SHA-256 e o tamanho."""
+    reader = os.path.join(work, "leitura")
     setup, source, target = (os.path.join(work, "tesseract.exe"), os.path.join(work, "tesseract"),
-                             os.path.join(APP, "tesseract"))
+                             os.path.join(reader, "tesseract"))
     download(TESSERACT, setup)
     subprocess.run([find_program("7z.exe", "7-Zip"), "x", "-y", f"-o{source}", setup],
                    check=True, stdout=subprocess.DEVNULL)
@@ -114,11 +120,27 @@ def add_tesseract(work: str) -> None:
     strip = shutil.which("strip")
     if strip:      # tira 90 MB de símbolos de depuração
         subprocess.run([strip, os.path.join(target, "libtesseract-5.dll")], check=True)
+    # O PyInstaller precisa ver o OpenCV para incluir no app o que ele usa. Só depois ele sai.
+    shutil.move(os.path.join(APP, "_internal", "cv2"), reader)
+
+    path = os.path.join(DIST, PACKAGE)
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_LZMA) as package:
+        for folder, _dirs, files in os.walk(reader):
+            for name in files:
+                full = os.path.join(folder, name)
+                package.write(full, os.path.relpath(full, reader))
+    with open(path, "rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+    size = os.path.getsize(path)
+    with open(os.path.join(APP, "_internal", "leitura.json"), "w", encoding="utf-8") as f:
+        json.dump({"sha256": digest, "size": size}, f)
+    return digest, size
 
 
-def build_installer() -> None:
+def build_installer(digest: str, size: int) -> None:
     subprocess.run([find_program("ISCC.exe", "Inno Setup 6", os.path.join("Programs", "Inno Setup 6")),
-                    "/Qp", f"/DVersion={VERSION}", os.path.join(ROOT, "installer", "setup.iss")], check=True)
+                    "/Qp", f"/DVersion={VERSION}", f"/DReaderUrl={RELEASES}v{VERSION}/{PACKAGE}",
+                    f"/DReaderHash={digest}", f"/DReaderMB={size / 1e6:.0f}", os.path.join(ROOT, "installer", "setup.iss")], check=True)
 
 
 def main() -> None:
@@ -127,10 +149,11 @@ def main() -> None:
     shutil.rmtree(DIST, ignore_errors=True)
     with tempfile.TemporaryDirectory() as work:
         build_program(work)
-        add_tesseract(work)
-    build_installer()
-    path = os.path.join(DIST, "AutoClickPro-Setup.exe")
-    print(f"Pronto: {path} ({os.path.getsize(path) / 1e6:.0f} MB)")
+        reader = build_reader(work)
+    build_installer(*reader)
+    for name in ("AutoClickPro-Setup.exe", PACKAGE):
+        path = os.path.join(DIST, name)
+        print(f"Pronto: {path} ({os.path.getsize(path) / 1e6:.0f} MB)")
 
 
 if __name__ == "__main__":

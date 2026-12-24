@@ -4,6 +4,7 @@ keyboard>=0.13.5
 pystray>=0.19.4
 Pillow>=10.0.0
 pynput>=1.7.6
+# Leitura de tela: opcional no instalador (core/screen_reader.py)
 opencv-python>=4.8.0
 pytesseract>=0.3.10
 requests>=2.31.0
