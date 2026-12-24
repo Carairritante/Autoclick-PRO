@@ -50,7 +50,9 @@ def _find_image() -> None:
 
 
 def _nothing_loaded() -> None:
-    """Abrir o app não pode carregar a leitura de tela."""
+    """Abrir o app e olhar se a leitura de tela está instalada não pode carregá-la."""
+    screen_reader.finds_images()      # também deixa o OpenCV ao alcance dos próximos itens
+    screen_reader.reads_text()
     if "cv2" in sys.modules or "pytesseract" in sys.modules:
         raise RuntimeError("a leitura de tela foi carregada sem precisar")
 
@@ -59,7 +61,6 @@ def run(output: str) -> int:
     checks = [(f"módulo {name}", lambda n=name: importlib.import_module(n)) for name in MODULES]
     checks += [("arquivos do app", _files), ("leitura de tela parada", _nothing_loaded)]
     if os.path.isdir(screen_reader.FOLDER):      # opcional
-        screen_reader.finds_images()
         checks += [("busca de imagem", _find_image),
                    ("leitura de texto em inglês", lambda: _read_text("eng", "Game over")),
                    ("leitura de texto em português", lambda: _read_text("por", "Atenção: não há conexão"))]
