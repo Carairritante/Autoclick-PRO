@@ -83,6 +83,11 @@ Root: HKCU; Subkey: "{#RunKey}"; ValueType: none; ValueName: "AutoClickPro"; Fla
 
 [Run]
 Filename: "{app}\{#Exe}"; Description: "Abrir o {#Name}"; Flags: nowait postinstall skipifsilent
+; Atualização pedida dentro do app (core/updates.py)
+Filename: "{app}\{#Exe}"; Parameters: "--atualizado"; Flags: nowait; Check: ReopenApp
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{#OldDir}\atualizacao"
 
 [Code]
 const
@@ -95,6 +100,11 @@ var
 function HadOldInstall: Boolean;
 begin
   Result := OldInstall;
+end;
+
+function ReopenApp: Boolean;
+begin
+  Result := ExpandConstant('{param:REABRIR|0}') = '1';
 end;
 
 function HadOldPin: Boolean;

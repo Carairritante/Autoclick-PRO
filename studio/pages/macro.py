@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QFrame, QScrollArea, QSizePolicy, QWidget
 
 from core.macro_schema import MacroStep, StopCondition
 from studio.dialogs import ActionSheet, confirm, item_sheet, paint_tag, step_sheet
+from studio.review import step_problems
 from studio.schema import ACTIONS, STOP_FIELDS, Action, side_note, stop_problem, stop_summary, summary
 from studio.theme import color, font, mix, paint_icon
 from studio.widgets import (Anim, Btn, Card, Collapse, Empty, NumField, Page, RuleRow, Segmented, Select, SwitchLine,
@@ -15,19 +16,6 @@ from studio.widgets import (Anim, Btn, Card, Collapse, Empty, NumField, Page, Ru
 SPEEDS = [("0.5", "Metade da velocidade"), ("1", "Velocidade normal"), ("2", "2× mais rápido"),
           ("4", "4× mais rápido")]
 UNKNOWN = Action("Passo", "note", "note", "")
-
-
-def block_problems(steps: list[MacroStep]) -> dict[int, str]:
-    """Passos de "Se" sem par, com o que falta em cada um."""
-    problems, open_blocks = {}, []
-    for index, step in enumerate(steps):
-        if step.action == "if":
-            open_blocks.append(index)
-        elif step.action in ("else", "endif") and not open_blocks:
-            problems[index] = "falta o “Se” antes"
-        elif step.action == "endif":
-            open_blocks.pop()
-    return problems | {index: "falta o “Fim do se”" for index in open_blocks}
 
 
 def indents(steps: list[MacroStep]) -> list[int]:
@@ -84,7 +72,7 @@ class StepList(QWidget):
         before, self._shown = self._shown, list(self.steps)
         self._count = len(self.steps)
         added = self._count - len(before)
-        self._levels, self._problems = indents(self.steps), block_problems(self.steps)
+        self._levels, self._problems = indents(self.steps), step_problems(self.steps)
         self._press, self._drag = None, -1        # a lista mudou no meio de um arraste
         self._scroll_timer.stop()
         self.selected = min(self.selected, self._count - 1)
@@ -392,12 +380,15 @@ class MacroPage(Page):
         self.gap.changed.connect(lambda v: self._set("macro_loop_delay", v))
         self.debug = SwitchLine("Um passo de cada vez", app.step_by_step, "Para achar onde o macro erra.")
         self.debug.changed.connect(lambda on: setattr(app, "step_by_step", on))
+        self.hide_app = SwitchLine("Esconder durante o macro", app.prefs.hide_on_run,
+                                   "Os cliques e as teclas não caem no app. Ele volta no fim.")
+        self.hide_app.changed.connect(lambda on: setattr(app.prefs, "hide_on_run", on))
         self.notify = SwitchLine("Avisar quando terminar")
         self.notify.changed.connect(lambda on: self._set("macro_notify_done", on))
         self.keys = SwitchLine("Gravar também o teclado", app.record_keyboard)
         self.keys.changed.connect(lambda on: setattr(app, "record_keyboard", on))
         self.variables = label("", "code")
-        content = box(col(self.gap, self.debug, self.notify, self.keys,
+        content = box(col(self.gap, self.debug, self.hide_app, self.notify, self.keys,
                           col(label("Variáveis da última execução", "mut"), self.variables, spacing=6),
                           spacing=10, margins=(0, 8, 0, 8)))
         self.more = Collapse("Mais opções", content)
@@ -505,6 +496,7 @@ class MacroPage(Page):
         self.pause.set_look("Continuar" if app.paused else "Pausar", icon="play" if app.paused else "pause",
                             key=prefs.hk_pause.upper())
         self.next.setVisible(app.macro_running and app.debugging)
+        self.hide_app.set(prefs.hide_on_run)
 
     def _show_variables(self, *_change) -> None:
         lines = [f"{name} = {value[:80]}" for name, value in self.app.variables.items()]

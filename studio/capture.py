@@ -256,7 +256,15 @@ class CountdownBubble(_Floating):
         if not left:
             self.hide()
             return
-        self._text = f"{text} {left}…"
+        self._show_text(f"{text} {left}…")
+
+    def say(self, text: str, ms: int) -> None:
+        """Um aviso curto, sem contagem."""
+        self._show_text(text)
+        QTimer.singleShot(ms, self, lambda: self.hide() if self._text == text else None)
+
+    def _show_text(self, text: str) -> None:
+        self._text = text
         area = QGuiApplication.primaryScreen().availableGeometry()
         self.move(area.center().x() - self.width() // 2, area.top() + 24)
         self.show()

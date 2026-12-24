@@ -71,6 +71,7 @@ Dê dois cliques no arquivo, escolha os atalhos e clique em **Instalar**. Não p
 
 - **"O Windows protegeu o computador"?** O instalador ainda não tem assinatura digital. Clique em **Mais informações** → **Executar assim mesmo**.
 - **Já usa o app?** Instale por cima, mesmo se a sua versão veio do `instalar.bat`. Seus perfis continuam.
+- **Versões novas:** a partir da 2.10, o app avisa quando sai uma e instala com um clique, em **Atualizar**. Dá para desligar o aviso em **Ajustes → Sobre**.
 - **Para desinstalar:** Configurações do Windows → Aplicativos. Ele pergunta se você quer manter os perfis.
 
 Funciona no Windows 10 (1809 ou mais novo) e no Windows 11, de 64 bits. [Todas as versões](../../releases).
@@ -81,7 +82,7 @@ Funciona no Windows 10 (1809 ou mais novo) e no Windows 11, de 64 bits. [Todas a
 
 | Tecla | Ação |
 |-------|------|
-| `F6`  | Liga/desliga AutoClick |
+| `F6`  | Liga/desliga AutoClick, ou clica só enquanto você segura (em **Clicar até → Soltar a tecla**) |
 | `F7`  | Liga/desliga AutoKeyboard |
 | `F8`  | 🚨 Parada de emergência |
 | `F9`  | Inicia/para o Macro |
@@ -187,6 +188,8 @@ Estrutura:
 
 | Versão | Destaques |
 |--------|-----------|
+| **v2.10** | Confere o macro antes de executar (passos incompletos, destinos removidos, teclas em conflito), esconde o app durante o macro, clica só enquanto a tecla está apertada e atualiza dentro do app |
+| **v2.9** | Revisão do motor e da interface: dezenas de correções |
 | **v2.8** | Interface Estúdio: telas novas com animações, modo escuro e claro, busca de ações, marcação de pontos com lupa e cliques por tempo. Siglas com Shift, como `:oi:`, passam a funcionar |
 | **v2.7** | Correções: loops duplicados ao parar/iniciar rápido, parada no canto da tela em macros, vários monitores, sessão salva sozinha, repetições no perfil, gravador com arraste/duplo clique/teclas seguradas, `/resume` |
 | **v2.2** | Mutex de instância única (Local namespace), refactor `core/ai_client.py` _(removida na v2.6)_ |

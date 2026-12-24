@@ -628,6 +628,7 @@ class SequentialRunner(_WorkerLoop):
         stop_conditions: list | None = None,
         on_stop_condition: Callable[[str], None] | None = None,
         on_warning: Callable[[str], None] | None = None,
+        start_delay_s: float = 0.0,
     ) -> None:
         # Reset estado de pausa: se uma execução anterior foi interrompida
         # com _paused=True (ex: app fechado durante pause), sem isso a nova
@@ -637,7 +638,7 @@ class SequentialRunner(_WorkerLoop):
         self._on_variable_change = on_variable_change
         self._launch(self._run, steps, repeat_count, loop_delay_ms, on_step, on_stop,
                      target_hwnd, speed, step_event,
-                     stop_conditions or [], on_stop_condition, on_warning)
+                     stop_conditions or [], on_stop_condition, on_warning, start_delay_s)
 
     def stop(self) -> None:
         self._halt()
@@ -676,6 +677,7 @@ class SequentialRunner(_WorkerLoop):
         stop_conditions: list | None = None,
         on_stop_condition: Callable[[str], None] | None = None,
         on_warning: Callable[[str], None] | None = None,
+        start_delay_s: float = 0.0,
     ) -> None:
         loops = 0
         spd = max(0.1, speed)
@@ -690,6 +692,7 @@ class SequentialRunner(_WorkerLoop):
         # Defesa em profundidade: a UI também aplica esse mínimo no spinbox.
         effective_loop_delay = max(1, loop_delay_ms)
         try:
+            self._sleep(start_delay_s)
             while self._running:
                 if repeat_count is not None and loops >= repeat_count:
                     break

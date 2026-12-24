@@ -28,6 +28,7 @@ class SettingsPage(Page):
         self.stack.addStretch(1)
         self.app.prefs_changed.connect(self._show)
         self.app.listening_changed.connect(self._stop_waiting)
+        self.app.update_changed.connect(self._show_update)
         theme.changed.connect(self._show_mode)
         self._show()
 
@@ -78,12 +79,21 @@ class SettingsPage(Page):
                                                on_click=self.window_.open_gallery))
 
     def _about_card(self) -> Card:
+        self.updates = SwitchLine("Avisar quando sair versão nova")
+        self.updates.changed.connect(lambda on: setattr(self.app.prefs, "check_updates", on))
+        self.look = Btn("Procurar atualização", icon="down", on_click=self._look_for_updates)
         return Card("Sobre", label(f"Versão {VERSION}. Grátis e de código aberto, com licença AGPL-3.0.", "mut"),
-                    label(SITE, "small"),
+                    label(SITE, "small"), self.updates, row(self.look, 1),
                     row(Btn("Apoiar com PIX", icon="heart", on_click=lambda: pix_sheet(self.window_)),
                         Btn("Desinstalar", icon="trash", on_click=self._ask_uninstall), 1, spacing=8))
 
     # ── ações ──────────────────────────────────────────────────
+    def _look_for_updates(self) -> None:
+        if self.app.release:
+            self.window_.ask_update()
+        else:
+            self.app.look_for_updates(asked=True)
+
     def _set_sound(self, on: bool) -> None:
         self.app.prefs.sound = on
         if on:
@@ -169,8 +179,14 @@ class SettingsPage(Page):
     def _show_mode(self) -> None:
         self.mode.set(theme.mode)
 
+    def _show_update(self) -> None:
+        release = self.app.release
+        self.look.set_look(f"Atualizar para a {release.version}" if release else "Procurar atualização")
+        self.look.setEnabled(self.app.update_progress is None)
+
     def _show(self) -> None:
         prefs = self.app.prefs
+        self.updates.set(prefs.check_updates)
         self.sound.set(prefs.sound)
         self.roblox.set(prefs.multi_roblox)
         for name, cap in self.keys.items():

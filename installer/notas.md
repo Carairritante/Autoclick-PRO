@@ -7,4 +7,4 @@ Não precisa de Python, de internet nem de administrador. A leitura de texto da 
 
 **O Windows mostrou "O Windows protegeu o computador"?** O instalador ainda não tem assinatura digital. Clique em **Mais informações** e depois em **Executar assim mesmo**.
 
-**Já usa o AutoClick Pro?** Instale por cima: seus perfis, macros e atalhos continuam.
+**Já usa o AutoClick Pro?** Instale por cima: seus perfis, macros e atalhos continuam. Da versão 2.10 em diante, o próprio app avisa e se atualiza com um clique.

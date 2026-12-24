@@ -8,6 +8,8 @@ from PySide6.QtCore import QTimer
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication
 
+from core.version import VERSION
+
 CHANNEL = "AutoClickPro_Mostrar"
 CLOSE_CHANNEL = "AutoClickPro_Fechar"
 
@@ -65,6 +67,8 @@ def run() -> int:
 
     def after_open() -> None:
         window.welcome()
+        if "--atualizado" in sys.argv:
+            controller.toast.emit(f"Pronto! Agora você tem a versão {VERSION}.", "success")
         missing = controller.missing_dependencies()
         if missing:
             controller.toast.emit("Falta instalar: " + ", ".join(missing), "warning")
