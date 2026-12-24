@@ -27,6 +27,9 @@ function Run-Setup([string]$Tasks) {
     Check "instalador terminou sem erro (código $($p.ExitCode))" ($p.ExitCode -eq 0)
 }
 
+# A chave Run pode nem existir em um Windows recém-criado
+function Startup-Entry { (Get-ItemProperty $run -ErrorAction SilentlyContinue).AutoClickPro }
+
 function App-Process { Get-Process AutoClickPro -ErrorAction SilentlyContinue }
 
 function Wait-Until([scriptblock]$Condition, [int]$Seconds = 60) {
@@ -56,7 +59,7 @@ Check "programa instalado" (Test-Path $exe)
 Check "atalhos criados" ((Test-Path $desktop) -and (Test-Path $menu))
 Check "programa antigo removido" (-not ((Test-Path "$old\AutoClickPro.py") -or (Test-Path "$old\core") -or (Test-Path "$old\desinstalar.bat")))
 Check "perfil mantido" ((Get-Content "$old\profiles\slot1.json") -eq '{"meu": "macro"}')
-Check "não abre com o Windows sem pedir" (-not (Get-ItemProperty $run).AutoClickPro)
+Check "não abre com o Windows sem pedir" (-not (Startup-Entry))
 
 Write-Host "`n== Peças do programa"
 $p = Start-Process $exe "--verificar `"$PWD\dist\verificacao.txt`"" -PassThru
@@ -78,7 +81,7 @@ Run-Setup "desktopicon,startup"
 Check "app fechado" (-not (App-Process))
 Check "app salvou antes de fechar" (Test-Path "$old\profiles\session.json")
 Check "sobras da versão anterior removidas" (-not (Test-Path "$app\_internal\sobra.txt"))
-Check "abre com o Windows" ((Get-ItemProperty $run).AutoClickPro -eq "`"$exe`" --bandeja")
+Check "abre com o Windows" ((Startup-Entry) -eq "`"$exe`" --bandeja")
 
 Write-Host "`n== Abrir escondido, como ao ligar o Windows"
 Start-Process $exe "--bandeja"
@@ -91,7 +94,7 @@ Write-Host "`n== Desinstalar com o app aberto"
 Start-Process "$app\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"
 Check "programa removido" (Wait-Until { -not (Test-Path $exe) })
 Check "pasta e atalhos removidos" (Wait-Until { -not ((Test-Path $app) -or (Test-Path $desktop) -or (Test-Path $menu)) } 20)
-Check "não abre mais com o Windows" (-not (Get-ItemProperty $run).AutoClickPro)
+Check "não abre mais com o Windows" (-not (Startup-Entry))
 Check "perfil mantido" ((Get-Content "$old\profiles\slot1.json") -eq '{"meu": "macro"}')
 
 Write-Host "`n== Foto da primeira tela do instalador"
