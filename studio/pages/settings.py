@@ -1,6 +1,8 @@
 """Tela Ajustes: aparência, teclas, perfis, extras e sobre."""
 from __future__ import annotations
 
+import os
+
 from PySide6.QtWidgets import QFileDialog, QLineEdit
 
 from core import paths
@@ -25,6 +27,7 @@ class SettingsPage(Page):
         self.stack.addLayout(columns)
         self.stack.addStretch(1)
         self.app.prefs_changed.connect(self._show)
+        self.app.listening_changed.connect(self._stop_waiting)
         theme.changed.connect(lambda: self.mode.set(theme.mode))
         self._show()
 
@@ -47,7 +50,7 @@ class SettingsPage(Page):
             line = row(label(text), cap)
             line.setStretch(0, 1)
             lines.append(line)
-        return Card("Teclas", label("Funcionam em qualquer programa. Clique em uma para trocar; Esc desiste.", "small"), *lines)
+        return Card("Teclas", label("Funcionam em qualquer programa. Clique em uma para trocar. Esc desiste e Delete deixa sem tecla.", "small"), *lines)
 
     def _profiles_card(self) -> Card:
         self.names: list[QLineEdit] = []
@@ -58,6 +61,7 @@ class SettingsPage(Page):
             name.setAccessibleName(f"Nome do perfil {slot}")
             name.setMaxLength(40)
             name.textEdited.connect(lambda text, n=slot: self._rename(n, text))
+            name.editingFinished.connect(lambda n=slot: self.app.rename_slot(n))
             self.names.append(name)
             lines.append(row(name, Btn("Abrir", on_click=lambda n=slot: self._ask_load(n)),
                              Btn("Salvar", on_click=lambda n=slot: self._ask_save(n)), spacing=8))
@@ -86,27 +90,45 @@ class SettingsPage(Page):
             self.app.play_tick()
 
     def _listen(self, name: str) -> None:
-        for cap in self.keys.values():
-            cap.set_waiting(False)
-        self.keys[name].set_waiting(True)
+        if self.keys[name].waiting:
+            self.app.cancel_listen()               # segundo clique desiste
+            return
 
         def heard(key: str) -> None:
-            self.keys[name].set_waiting(False)
-            if key != "esc":
-                self.app.set_hotkey(name, key)
+            if key == "delete" and name == "hk_stop":
+                self.app.toast.emit("“Parar tudo” precisa de uma tecla.", "warning")
+            elif key != "esc":
+                self.app.set_hotkey(name, "" if key == "delete" else key)
 
         self.app.listen_key(heard)
+        self.keys[name].set_waiting(True)
+
+    def _stop_waiting(self, listening: bool) -> None:
+        if not listening:
+            for cap in self.keys.values():
+                cap.set_waiting(False)
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        super().hideEvent(event)
+        if any(cap.waiting for cap in self.keys.values()):
+            self.app.cancel_listen()               # saiu da tela: a próxima tecla não é mais para cá
 
     def _rename(self, slot: int, text: str) -> None:
         self.app.slot_names[slot - 1] = text.strip()
 
     def _ask_load(self, slot: int) -> None:
-        if self.app.steps:
-            confirm(self.window_, f"Abrir “{self.app.slot_label(slot)}”?",
-                    "O que está aberto agora será trocado. Salve antes se quiser guardar.", "Abrir",
-                    lambda: self.app.load_slot(slot), danger=False)
+        if self.app.slot_used(slot):
+            self._ask_replace(self.app.slot_label(slot), lambda: self.app.load_slot(slot))
         else:
-            self.app.load_slot(slot)
+            self.app.load_slot(slot)       # só avisa que está vazio
+
+    def _ask_replace(self, name: str, load) -> None:
+        s = self.app.script
+        if self.app.steps or s.type_text or s.seq_positions:
+            confirm(self.window_, f"Abrir “{name}”?",
+                    "O que está aberto agora será trocado. Salve antes se quiser guardar.", "Abrir", load, danger=False)
+        else:
+            load()
 
     def _ask_save(self, slot: int) -> None:
         if self.app.slot_used(slot):
@@ -119,7 +141,7 @@ class SettingsPage(Page):
     def _open_file(self) -> None:
         path, _kind = QFileDialog.getOpenFileName(self, "Abrir perfil", "", "Perfis (*.json)")
         if path:
-            self.app.load_file(path)
+            self._ask_replace(os.path.basename(path), lambda: self.app.load_file(path))
 
     def _save_file(self) -> None:
         path, _kind = QFileDialog.getSaveFileName(self, "Salvar perfil", "macro.json", "Perfis (*.json)")

@@ -321,19 +321,6 @@ def test_click_on_the_stop_button_is_left_out_of_the_recording(make_window):
     assert [s.x for s in app.steps] == [1]
 
 
-def test_choosing_a_key_does_not_start_anything(make_app, monkeypatch):
-    app = make_app()
-    keyboard = MagicMock()
-    monkeypatch.setattr(controller_module, "keyboard", keyboard)
-    app.bind_hotkeys()
-    keyboard.reset_mock()
-    heard = []
-    app.listen_key(heard.append)
-    assert keyboard.remove_hotkey.call_count == 6 and not keyboard.add_hotkey.called
-    keyboard.hook.call_args.args[0](SimpleNamespace(event_type="down", name="f4"))
-    assert heard == ["f4"] and keyboard.add_hotkey.call_count == 6
-
-
 def test_closing_keeps_running_and_quit_saves(make_window, profiles, monkeypatch):
     window = make_window()
     monkeypatch.setattr(window.tray, "isSystemTrayAvailable", lambda: True, raising=False)

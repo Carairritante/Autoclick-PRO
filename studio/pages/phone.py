@@ -32,12 +32,18 @@ class PhonePage(Page):
         alerts = Card("", row(label("Me avise quando", "h2"), Btn("Novo aviso", icon="plus",
                                                                   on_click=lambda: self._edit(None))), self.monitors)
         alerts.body.itemAt(0).layout().setStretch(0, 1)
-        left = box(col(connect, alerts, self._commands_card(), 1, spacing=14))
+        self.left = left = box(col(connect, alerts, self._commands_card(), 1, spacing=14))
         self.stack.addLayout(row(left, col(self.phone, 1), spacing=26))
         self.stack.addStretch(1)
         self.app.phone_changed.connect(self._show)
         self.app.activity.connect(self._note)
         self._show()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        # Em janela estreita o desenho do celular ficaria cortado: some e dá lugar aos ajustes
+        room = self.viewport().width() - self.left.minimumSizeHint().width()
+        self.phone.setVisible(room >= self.phone.width() + 26 + 56)
 
     def _commands_card(self) -> Collapse:
         grid = QGridLayout()
@@ -88,7 +94,9 @@ class PhonePage(Page):
                    None if index is None else monitors[index], monitor_problem).open(save)
 
     def _remove(self, index: int) -> None:
-        self._save([m for i, m in enumerate(self.app.ntfy.get_monitors()) if i != index])
+        name = self.app.ntfy.get_monitors()[index].name or "Aviso sem nome"
+        confirm(self.window_, f"Remover “{name}”?", "Você deixa de receber este aviso. Não dá para voltar atrás.", "Remover",
+                lambda: self._save([m for i, m in enumerate(self.app.ntfy.get_monitors()) if i != index]))
 
     def _toggle(self, index: int, on: bool) -> None:
         monitors = self.app.ntfy.get_monitors()

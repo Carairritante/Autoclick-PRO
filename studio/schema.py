@@ -147,7 +147,7 @@ STEP_FIELDS: dict[str, list[Field]] = {
     "click": [_POINT, _BUTTON, _DELAY, _REPEAT],
     "double_click": [_POINT, _BUTTON, _DELAY, _REPEAT],
     "right_click": [_POINT, _DELAY, _REPEAT],
-    "move": [F("pos", "x y", "Para onde"), _DELAY, _REPEAT],
+    "move": [F("pos", "x y", "Para onde"), _DELAY],
     "mouse_down": [_POINT, _BUTTON, _DELAY],
     "mouse_up": [_BUTTON, _DELAY],
     "drag": [F("pos", "x y", "Início"), F("pos", "x2 y2", "Fim"),
@@ -180,7 +180,7 @@ STEP_FIELDS: dict[str, list[Field]] = {
     "pixel_check": [F("pos", "x y", "Ponto"), _COLOR,
                     F("segment", "color_condition", "Pular passos se a cor",
                       options=[("match", "Bater"), ("no_match", "Não bater")]),
-                    F("int", "skip_steps", "Quantos pular", unit="passos", default=1), _TOLERANCE, _DELAY, _REPEAT],
+                    F("int", "skip_steps", "Quantos pular", unit="passos", default=1), _TOLERANCE, _DELAY],
     "ocr_read": [F("region", "x y ocr_w ocr_h", "Região"),
                  F("line", "ocr_var", "Guardar na variável", default="texto"), _LANG,
                  F("bool", "ocr_to_number", "Transformar em número"),
@@ -194,8 +194,6 @@ STEP_FIELDS: dict[str, list[Field]] = {
            F("image", "image_data", "Se a imagem", when=_is("cond_type", "image")),
            F("segment", "cond_op", "", when=_is("cond_type", "image"),
              options=[("present", "Estiver na tela"), ("absent", "Não estiver")]),
-           _timeout(low=0, label="Tentar por", when=_is("cond_type", "image"),
-                    help="0 olha uma vez só."),
            F("percent", "image_threshold", "Semelhança mínima", low=50, high=100, unit="%", extra=True,
              when=_is("cond_type", "image")),
            F("pos", "x y", "Ponto", when=_is("cond_type", "pixel")),
@@ -396,6 +394,10 @@ def problem(action: str, step: MacroStep) -> str:
         return "Falta selecionar a região da tela."
     if action == "wait" and step.delay_ms_max and step.delay_ms_max < step.delay_ms_min:
         return "O máximo precisa ser maior que o mínimo."
+    if action == "wait" and step.delay_ms_min and not step.delay_ms_max:
+        return "Falta o tempo máximo do sorteio."
+    if action == "scroll" and not step.scroll_dy:
+        return "Escolha quanto rolar: positivo sobe, negativo desce."
     required = {"key_press": ("key", "a tecla"), "key_down": ("key", "a tecla"), "key_up": ("key", "a tecla"),
                 "click_text": ("text_to_find", "o texto a procurar"), "wait_window": ("window_title", "o título"),
                 "http_request": ("http_url", "o endereço"), "open_target": ("target_id", "o destino"),

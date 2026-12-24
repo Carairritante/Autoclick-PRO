@@ -137,7 +137,7 @@ class ClickPage(Page):
         self.hero = Hero()
         self.clicks, self.elapsed = label("0", "count", wrap=False), label("0:00", "count", wrap=False)
         self.rate = label("", "small", wrap=False)
-        self.start = Btn("Começar", "primary", on_click=self.app.toggle_clicking)
+        self.start = Btn("Começar", "primary", on_click=self.app.click_button)
         counters = row(col(self.clicks, label("cliques", "small"), spacing=0),
                        col(self.elapsed, label("de duração", "small"), spacing=0), 1, spacing=34)
         self.live = Card("", self.hero, counters, self.rate, self.start, fill="side", spacing=14)
@@ -262,7 +262,8 @@ class ClickPage(Page):
     def _show_state(self) -> None:
         on = self.app.clicking
         key = self.app.prefs.hk_clk.upper()
-        self.start.set_look("Parar" if on else "Começar", key=key, danger=on)
+        waiting = self.app.waiting and self.window_.pages.current is self
+        self.start.set_look("Parar" if on else "Cancelar" if waiting else "Começar", key=key, danger=on)
         self.hero.set_running(on, self.app.interval_ms())
         self._samples.clear()
         self._clock.start() if on else self._clock.stop()

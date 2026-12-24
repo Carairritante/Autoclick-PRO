@@ -29,12 +29,15 @@ from core.ntfy_client import NtfyClient
 from core.recorder import HAS_PYNPUT, MacroRecorder
 from core.scheduler import ScheduleRule, SchedulerWorker
 from core.targets import TargetManager
+from studio.hotkeys import Hotkeys, KeyListener
 
 pyautogui.FAILSAFE = True   # mouse no canto superior esquerdo = parada de emergência
 pyautogui.PAUSE = 0
 
 HOTKEYS = [("hk_clk", "Começar a clicar"), ("hk_key", "Começar a digitar"), ("hk_macro", "Executar o macro"),
            ("hk_pause", "Pausar o macro"), ("hk_rec", "Gravar o macro"), ("hk_stop", "Parar tudo")]
+TYPING_KEYS = {"space", "enter", "backspace", "tab", "delete", "up", "down", "left", "right", "home", "end",
+               "ctrl", "alt", "shift", "win"}
 DEFAULT_COMMANDS = {"stop", "pause", "resume", "run", "status", "screen", "help"}
 
 
@@ -74,6 +77,7 @@ class Controller(QObject):
     steps_changed = Signal()
     stops_changed = Signal()
     prefs_changed = Signal()
+    listening_changed = Signal(bool)       # esperando o usuário apertar a tecla que quer usar
     hotstrings_changed = Signal()
     schedule_changed = Signal()
     phone_changed = Signal()
@@ -126,8 +130,10 @@ class Controller(QObject):
         self._hotstrings_before_rec = False
         self._last_session: dict | None = None
         self._session_error = ""
-        self._key_handles: list = []
-        self._key_hook = None
+        self.hotkeys = Hotkeys()
+        self._listener: KeyListener | None = None
+        self._waiting = 0                  # contagem antes de começar pelo botão; 0 quando não há
+        self._waits = 0
         self._stop_after = QTimer(self, singleShot=True)
         self._stop_after.timeout.connect(self.stop_clicking)
         self._autosave = QTimer(self, interval=self.AUTOSAVE_MS)
@@ -215,7 +221,53 @@ class Controller(QObject):
     def elapsed(self) -> float:
         return time.monotonic() - self._click_start if self._click_start else 0.0
 
+    # Começar pelo botão: o mouse e o cursor de texto ainda estão nesta janela,
+    # então espera a pessoa ir até o lugar certo. Pela tecla, começa na hora.
+    WAIT_S = 3
+
+    @property
+    def waiting(self) -> bool:
+        return bool(self._waiting)
+
+    def _wait_then(self, text: str, start: Callable[[], None]) -> None:
+        self._waits += 1
+        turn = self._waiting = self._waits
+
+        def begin() -> None:
+            self._waiting = 0
+            start()
+            self.running_changed.emit()
+
+        self.running_changed.emit()
+        self.count_down(text, self.WAIT_S, begin, lambda: self._waiting == turn)
+
+    def cancel_wait(self) -> None:
+        if self._waiting:
+            self._waiting = 0
+            self.countdown.emit("", 0)
+            self.running_changed.emit()
+
+    def click_button(self) -> None:
+        """Botão Começar da tela Clicar."""
+        if self.waiting:
+            self.cancel_wait()
+        elif self.clicking or self.script.pos_mode != "cursor":
+            self.toggle_clicking()
+        else:                              # sem a espera, o primeiro clique cairia no próprio botão Parar
+            self._wait_then("Leve o mouse até o lugar", self.start_clicking)
+
+    def type_button(self) -> None:
+        """Botão Começar da tela Digitar. Com espera configurada, o motor já conta o tempo."""
+        s = self.script
+        if self.waiting:
+            self.cancel_wait()
+        elif self.typing or not s.type_text or number(s.type_delay, float, 0.0) > 0:
+            self.toggle_typing()
+        else:
+            self._wait_then("Clique onde o texto deve entrar", self.start_typing)
+
     def toggle_clicking(self) -> None:
+        self.cancel_wait()
         self.stop_clicking() if self.clicking else self.start_clicking()
 
     def start_clicking(self) -> None:
@@ -281,6 +333,7 @@ class Controller(QObject):
     # Digitar
     # ─────────────────────────────────────────────────────────────
     def toggle_typing(self) -> None:
+        self.cancel_wait()
         self.stop_typing() if self.typing else self.start_typing()
 
     def start_typing(self) -> None:
@@ -439,8 +492,12 @@ class Controller(QObject):
             self.steps_changed.emit()
 
     def add_step(self, step: MacroStep, index: int | None = None) -> None:
+        self.add_steps([step], index)
+
+    def add_steps(self, steps: list[MacroStep], index: int | None = None) -> None:
         self._remember()
-        self.steps.insert(len(self.steps) if index is None else index, step)
+        place = len(self.steps) if index is None else index
+        self.steps[place:place] = steps
         self.steps_changed.emit()
 
     def replace_step(self, index: int, step: MacroStep) -> None:
@@ -561,10 +618,12 @@ class Controller(QObject):
     # ─────────────────────────────────────────────────────────────
     @property
     def busy(self) -> bool:
-        return self.clicking or self.typing or self.macro_running or self.recording or self.preparing
+        return self.clicking or self.typing or self.macro_running or self.recording or self.preparing \
+            or self.waiting
 
     def stop_all(self, clicked_on: Callable[[MacroStep], bool] | None = None) -> None:
         """Gravando, só encerra a gravação; senão, para o que estiver rodando."""
+        self.cancel_wait()
         if self.recording:
             self.stop_recording(clicked_on)
             return
@@ -580,59 +639,56 @@ class Controller(QObject):
     # ─────────────────────────────────────────────────────────────
     # Teclas do app
     # ─────────────────────────────────────────────────────────────
-    def _unbind_hotkeys(self) -> None:
-        for handle in self._key_handles:   # só as nossas: os atalhos de texto têm o próprio gancho
-            try:
-                keyboard.remove_hotkey(handle)
-            except Exception:
-                pass
-        self._key_handles = []
-
     def bind_hotkeys(self) -> None:
-        self._unbind_hotkeys()
+        if self._listener is not None:
+            return                         # volta a ligar quando a escolha da tecla terminar
         actions = {"hk_clk": self.toggle_clicking, "hk_key": self.toggle_typing, "hk_macro": self.toggle_macro,
                    "hk_pause": self.toggle_pause, "hk_rec": self.toggle_recording, "hk_stop": self.stop_all}
-        for name, action in actions.items():
-            key = getattr(self.prefs, name)
-            if not key:
-                continue
-            try:
-                self._key_handles.append(keyboard.add_hotkey(key, lambda run=action: self.post(run)))
-            except Exception:
-                self.toast.emit(f"A tecla {key.upper()} não pôde ser usada.", "warning")
+
+        def pressed(name: str) -> None:
+            if name == "hk_stop" and not self.recording:
+                self.runner.stop_all()     # direto, para parar mesmo com a tela ocupada
+            self.post(actions[name])
+
+        refused = self.hotkeys.bind((getattr(self.prefs, name), lambda n=name: pressed(n), name == "hk_stop")
+                                    for name in actions if getattr(self.prefs, name))
+        for key in refused:
+            self.toast.emit(f"A tecla {key.upper()} não pôde ser usada.", "warning")
+
+    @property
+    def listening(self) -> bool:
+        return self._listener is not None
 
     def listen_key(self, done: Callable[[str], None]) -> None:
-        """Entrega a próxima tecla apertada em qualquer janela."""
+        """Entrega a próxima tecla ou combinação apertada, até `cancel_listen`."""
         self.cancel_listen()
-        self._unbind_hotkeys()   # apertar F6 aqui escolhe a tecla, não começa a clicar
+        self.hotkeys.unbind()              # apertar F6 aqui escolhe a tecla, não começa a clicar
+        listener = KeyListener(lambda key: self.post(lambda: self._heard(listener, key, done)))
+        self._listener = listener
+        self.listening_changed.emit(True)
 
-        def pressed(event) -> None:
-            if event.event_type == "down" and event.name:
-                self.post(lambda: self._heard(event.name, done))
-
-        self._key_hook = keyboard.hook(pressed)
-
-    def _heard(self, name: str, done: Callable[[str], None]) -> None:
-        if self._key_hook is not None:
+    def _heard(self, listener: KeyListener, key: str, done: Callable[[str], None]) -> None:
+        if self._listener is listener:
             self.cancel_listen()
-            done(name)
+            done(key)
 
     def cancel_listen(self) -> None:
-        hook, self._key_hook = self._key_hook, None
-        if hook is not None:
-            try:
-                keyboard.unhook(hook)
-            except Exception:
-                pass
+        listener, self._listener = self._listener, None
+        if listener is not None:
+            listener.stop()
             self.bind_hotkeys()
+            self.listening_changed.emit(False)
 
     def set_hotkey(self, name: str, key: str) -> None:
-        taken = next((text for other, text in HOTKEYS if other != name and getattr(self.prefs, other) == key), "")
+        taken = next((text for other, text in HOTKEYS if key and other != name and getattr(self.prefs, other) == key), "")
         if taken:
             self.toast.emit(f"{key.upper()} já é usada para “{taken}”.", "warning")
         else:
             setattr(self.prefs, name, key)
             self.bind_hotkeys()
+            if key and "+" not in key and (len(key) == 1 or key in TYPING_KEYS):
+                self.toast.emit(f"{key.upper()} também vai disparar quando você estiver digitando. "
+                                "F1 a F12 são mais seguras.", "warning")
         self.prefs_changed.emit()
 
     # ─────────────────────────────────────────────────────────────
@@ -789,6 +845,14 @@ class Controller(QObject):
         if self._save("o perfil", lambda: write_json(self.slot_path(slot), data)):
             self.toast.emit(f"Salvo em {self.slot_label(slot)}", "success")
             self.prefs_changed.emit()
+
+    def rename_slot(self, slot: int) -> None:
+        """Guarda o nome novo no perfil salvo, sem mexer no conteúdo dele."""
+        name, path = self.slot_names[slot - 1], self.slot_path(slot)
+        data = read_json(path)
+        if data is not None and data.get("slot_name", "") != name:
+            self._save("o nome do perfil", lambda: write_json(path, data | {"slot_name": name}))
+        self.prefs_changed.emit()
 
     def load_slot(self, slot: int) -> None:
         if not self.slot_used(slot):

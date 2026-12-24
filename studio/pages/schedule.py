@@ -38,7 +38,16 @@ class SchedulePage(Page):
         self._show()
 
     def _edit(self, rule: ScheduleRule | None) -> None:
-        ScheduleSheet(self.window_, rule).open(self.app.save_rule)
+        ScheduleSheet(self.window_, rule).open(self._save)
+
+    def _save(self, rule: ScheduleRule) -> None:
+        self.app.save_rule(rule)
+        if self._is_empty(rule):
+            self.app.toast.emit(f"{self._macro_name(rule)} está vazio. Salve um macro nele em Ajustes antes das "
+                                f"{rule.time}.", "warning")
+
+    def _is_empty(self, rule: ScheduleRule) -> bool:
+        return rule.macro_kind == "slot" and not self.app.slot_used(int(rule.macro_target or 1))
 
     def _remove(self, rule: ScheduleRule) -> None:
         confirm(self.window_, "Remover este horário?", f"“{rule.name or rule.time}” não vai mais rodar.", "Remover",
@@ -60,7 +69,7 @@ class SchedulePage(Page):
         clear(self.list)
         rules = sorted(self.app.scheduler.get_all(), key=lambda r: r.time)
         for rule in rules:
-            line = RuleRow(rule.time, rule.name or self._macro_name(rule), f"{when(rule)} · {self._macro_name(rule)}",
+            line = RuleRow(rule.time, rule.name or self._macro_name(rule), f"{when(rule)} · {self._macro_name(rule)}" + (" (vazio)" if self._is_empty(rule) else ""),
                            rule.enabled, [("play", "Executar agora", lambda r=rule: self.app.fire_rule(r)),
                                           ("edit", "Editar", lambda r=rule: self._edit(r)),
                                           ("trash", "Remover", lambda r=rule: self._remove(r))], big=True)

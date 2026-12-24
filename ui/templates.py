@@ -40,10 +40,10 @@ TEMPLATES: list[Template] = [
     # ═══ JOGOS ═══════════════════════════════════════════════════
     Template(
         id="afk_clicker_2s",
-        name="AFK Clicker 2s",
+        name="Clicar a cada 2 segundos",
         category=CAT_GAMES,
         icon="🐢",
-        description="Clica sozinho a cada 2 segundos. Perfeito pra ficar AFK em jogos sem ser kickado.",
+        description="Clica sozinho a cada 2 segundos, para o jogo não desconectar você por inatividade.",
         type="autoclick",
         config={
             "var_mouse_btn": "left",
@@ -57,12 +57,12 @@ TEMPLATES: list[Template] = [
     ),
     Template(
         id="spam_click_turbo",
-        name="Spam Click Turbo",
+        name="Cliques rápidos",
         category=CAT_GAMES,
         icon="⚡",
-        description="Clica freneticamente (50ms entre cliques). Útil pra farm/pesca em jogos offline.",
+        description="20 cliques por segundo no lugar do mouse. Bom para jogos de clicar e coletar.",
         type="autoclick",
-        warning="Pode ser detectado como bot em jogos online com anti-cheat.",
+        warning="Jogos online com anti-cheat podem punir cliques automáticos.",
         config={
             "var_mouse_btn": "left",
             "var_click_type": "single",
@@ -75,10 +75,10 @@ TEMPLATES: list[Template] = [
     ),
     Template(
         id="spam_chat_msg",
-        name="Spam mensagem chat",
+        name="Repetir mensagem no chat",
         category=CAT_GAMES,
         icon="💬",
-        description="Manda a mesma mensagem várias vezes no chat. Edite o texto e abra o chat antes.",
+        description="Envia a mesma mensagem 50 vezes, uma por segundo. Troque o texto e abra o chat antes.",
         type="autokey",
         config={
             "type_text": "Mensagem aqui",
@@ -93,10 +93,10 @@ TEMPLATES: list[Template] = [
     ),
     Template(
         id="pesca_minecraft",
-        name="Pesca Minecraft",
+        name="Pesca no Minecraft",
         category=CAT_GAMES,
         icon="🎣",
-        description="Botão direito + espera 5s, em loop. Pesca AFK em Minecraft (foque o jogo antes).",
+        description="Clica com o botão direito a cada 5 segundos. Deixe o jogo na frente antes de começar.",
         type="macro",
         config={
             "macro_steps": [
@@ -109,10 +109,10 @@ TEMPLATES: list[Template] = [
     ),
     Template(
         id="roblox_anti_afk",
-        name="Anti-AFK Roblox",
+        name="Ficar ativo no Roblox",
         category=CAT_GAMES,
         icon="🚀",
-        description="Aperta Space a cada 60s pra Roblox não te kickar por inatividade.",
+        description="Aperta espaço a cada 60 segundos, para o jogo não desconectar você por inatividade.",
         type="macro",
         config={
             "macro_steps": [
@@ -125,34 +125,17 @@ TEMPLATES: list[Template] = [
     ),
     Template(
         id="gpo_fishing_auto_tap",
-        name="Pesca GPO — PD Tracking",
+        name="Pesca no Grand Piece Online",
         category=CAT_GAMES,
         icon="🎣",
-        description=(
-            "Pesca no Grand Piece Online via PD control: rastreia o marcador "
-            "(peixe branco) vs alvo movel (barra cinza) e segura/solta o mouse "
-            "pra manter alinhado. Igual ao macro dedicado do GPO."
-        ),
+        description="Segura e solta o mouse para manter o peixe branco junto da barra cinza do medidor.",
         type="macro",
         warning=(
-            "Como funciona o minigame GPO: o medidor tem uma coluna AZUL fixa "
-            "que marca a area de pesca. Dentro dela, um PEIXE BRANCO sobe quando "
-            "voce segura o mouse e cai quando solta. Voce deve manter o peixe "
-            "alinhado com a BARRA CINZA que se move dentro do medidor.\n\n"
-            "ANTES DE RODAR:\n"
-            "1) Entre numa pescada (lance a vara e espere a mordida)\n"
-            "2) Edite o step 'fishing_pd_track' e clique 'Selecionar Regiao do "
-            "Medidor' — arraste cobrindo TODO o medidor vertical (coluna azul + "
-            "marcadores).\n"
-            "3) As 3 cores ja vem com os defaults do GPO:\n"
-            "   - Guia (coluna azul): RGB(85, 170, 255)\n"
-            "   - Peixe (marker branco): RGB(255, 255, 255)\n"
-            "   - Alvo (barra cinza): RGB(25, 25, 25)\n"
-            "   Se cor diferir no seu jogo, ajuste no editor.\n\n"
-            "VOCE deve lancar a vara manualmente. O macro detecta quando a coluna "
-            "azul aparece (= minigame ativo), faz PD control, e sai quando a "
-            "coluna azul some (= peixe pego/perdido). Roda em loop infinito.\n\n"
-            "Macros no Roblox violam os ToS — use por sua conta e risco."
+            "Antes de usar:\n1. Lance a vara e espere a mordida, para o medidor aparecer.\n2. Dê dois "
+            "cliques no passo de pesca e use “Selecionar na tela” em volta do medidor inteiro.\n3. As "
+            "três cores já são as do jogo: guia azul, peixe branco e barra cinza. Mude só se as suas "
+            "forem diferentes.\n\nVocê lança a vara; o macro cuida do medidor e espera a próxima.\n\n"
+            "Macros vão contra as regras do Roblox: use por sua conta e risco."
         ),
         config={
             "macro_steps": [
@@ -184,24 +167,16 @@ TEMPLATES: list[Template] = [
     ),
     Template(
         id="naramo_manutencao_usina",
-        name="Naramo — Skill Check E/Q",
+        name="Naramo: teste de reparo E/Q",
         category=CAT_GAMES,
         icon="⚛",
-        description=(
-            "Pressiona E ou Q automaticamente quando a barra vermelha entra na zona "
-            "azul. Voce segura o botao do mouse manualmente — o macro so cuida do timing."
-        ),
+        description="Aperta E ou Q quando a barra vermelha entra na zona azul. Você segura o botão do mouse.",
         type="macro",
         warning=(
-            "ANTES DE RODAR — entre no minigame uma vez e capture 2 cores no editor (F10):\n\n"
-            "1) wait_pixel (step 1): clique 'Capturar Cor' apontando pro CENTRO da zona azul\n"
-            "   no momento em que a barra vermelha esta passando por la — pega a cor\n"
-            "   vermelha (algo como RGB ~220,30,30).\n\n"
-            "2) if pixel (step 2): clique 'Capturar Cor' apontando pra um pixel\n"
-            "   DENTRO do glifo da letra Q (de preferencia uma area que so existe em Q,\n"
-            "   nao em E — exemplo: o 'rabinho' inferior direito de Q).\n\n"
-            "Voce segura o mouse esquerdo o tempo todo do minigame. O macro fica em loop\n"
-            "esperando barras chegarem e pressionando a tecla correta."
+            "Antes de usar, abra o minijogo uma vez e marque duas cores:\n1. No passo “Esperar a cor”, "
+            "use “Marcar na tela” no centro da zona azul quando a barra vermelha passar por ali.\n2. No "
+            "passo “Se a cor”, marque um ponto da letra Q que não exista no E, como o rabinho dela.\n\n"
+            "Durante o minijogo, segure o botão esquerdo do mouse. O macro aperta a tecla certa."
         ),
         config={
             "macro_steps": [
@@ -241,20 +216,12 @@ TEMPLATES: list[Template] = [
     ),
     Template(
         id="naramo_reator_estabilizar",
-        name="Naramo — Anti-AFK no plantao",
+        name="Naramo: ficar ativo no plantão",
         category=CAT_GAMES,
         icon="🔧",
-        description=(
-            "Mantem o personagem ativo durante turnos longos no Naramo: "
-            "movimenta WASD periodicamente pra nao ser kickado por AFK."
-        ),
+        description="Anda um pouco para os lados a cada 4 minutos, para o jogo não desconectar você por inatividade.",
         type="macro",
-        warning=(
-            "Controlar reator/manutencao precisa de DECISOES baseadas em valores "
-            "que mudam o tempo todo — um macro fixo nao consegue fazer isso bem. "
-            "Este template so resolve o AFK durante plantoes longos.\n\n"
-            "Para o minigame E/Q de reparo, use 'Naramo — Skill Check E/Q'."
-        ),
+        warning="Só evita a inatividade: não controla o reator.",
         config={
             "macro_steps": [
                 # ── Movimenta personagem brevemente (2 passos pra cada lado) ──
@@ -272,10 +239,10 @@ TEMPLATES: list[Template] = [
     # ═══ TRABALHO ════════════════════════════════════════════════
     Template(
         id="hs_email",
-        name="Email",
+        name="E-mail",
         category=CAT_WORK,
         icon="📧",
-        description="Digita ':em:' em qualquer app pra inserir seu email automaticamente.",
+        description="Digite :em: em qualquer programa e ele vira o seu e-mail. Troque o texto pelo seu.",
         type="hotstring",
         config={
             "trigger": ":em:",
@@ -286,10 +253,10 @@ TEMPLATES: list[Template] = [
     ),
     Template(
         id="hs_assinatura",
-        name="Assinatura de email",
+        name="Assinatura de e-mail",
         category=CAT_WORK,
         icon="✍",
-        description="Digite ':sig:' pra inserir sua assinatura completa em emails e mensagens.",
+        description="Digite :sig: e ele vira a sua assinatura completa. Troque o texto pela sua.",
         type="hotstring",
         config={
             "trigger": ":sig:",
@@ -303,7 +270,7 @@ TEMPLATES: list[Template] = [
         name="Chave PIX",
         category=CAT_WORK,
         icon="💰",
-        description="Digite ':pix:' pra colar sua chave PIX (edite o texto depois).",
+        description="Digite :pix: e ele vira a sua chave PIX. Troque o texto pela sua.",
         type="hotstring",
         config={
             "trigger": ":pix:",
@@ -317,7 +284,7 @@ TEMPLATES: list[Template] = [
         name="Agradecimento",
         category=CAT_WORK,
         icon="🙏",
-        description="Digite ':obg:' pra inserir resposta padrão de agradecimento.",
+        description="Digite :obg: e ele vira uma resposta de agradecimento.",
         type="hotstring",
         config={
             "trigger": ":obg:",
@@ -331,7 +298,7 @@ TEMPLATES: list[Template] = [
         name="Preencher formulário",
         category=CAT_WORK,
         icon="📋",
-        description="Preenche 3 campos com Tab entre eles. Edite os textos no editor depois.",
+        description="Preenche três campos, passando de um para o outro com Tab. Troque os textos pelos seus.",
         type="macro",
         config={
             "macro_steps": [
@@ -350,10 +317,10 @@ TEMPLATES: list[Template] = [
     # ═══ ACESSIBILIDADE ══════════════════════════════════════════
     Template(
         id="refresh_f5",
-        name="Auto-refresh F5",
+        name="Atualizar a página",
         category=CAT_ACCESS,
         icon="🔄",
-        description="Aperta F5 a cada 30s. Útil pra recarregar página/dashboard automaticamente.",
+        description="Aperta F5 a cada 30 segundos. Deixe a página na frente.",
         type="autokey",
         config={
             "type_text": "{F5}",
@@ -368,10 +335,10 @@ TEMPLATES: list[Template] = [
     ),
     Template(
         id="keep_alive_space",
-        name="Manter ativo (Space)",
+        name="Manter o computador ativo",
         category=CAT_ACCESS,
         icon="🚦",
-        description="Aperta Space a cada 5 min. Mantém Teams/Slack/etc com status 'online'.",
+        description="Aperta espaço a cada 5 minutos no programa que estiver na frente.",
         type="autokey",
         config={
             "type_text": "{SPACE}",
@@ -386,10 +353,10 @@ TEMPLATES: list[Template] = [
     ),
     Template(
         id="scroll_loop",
-        name="Scroll automático",
+        name="Rolar a página sozinho",
         category=CAT_ACCESS,
         icon="📜",
-        description="Rola pra baixo de forma fluida em loop. Ideal pra ler textos longos sem mover a mão.",
+        description="Desce a página aos poucos, para ler textos longos sem usar as mãos.",
         type="macro",
         config={
             "macro_steps": [
@@ -407,12 +374,12 @@ TEMPLATES: list[Template] = [
     # ═══ INTEGRAÇÕES (usam o step http_request) ══════════════════
     Template(
         id="discord_webhook_notify",
-        name="Notificar Discord (Webhook)",
+        name="Avisar no Discord",
         category=CAT_INTEG,
         icon="💬",
-        description="Manda 'Olá do AutoClick!' num canal do Discord via webhook. Edite a URL com seu webhook.",
+        description="Envia uma mensagem para um canal do Discord por um webhook seu.",
         type="macro",
-        warning="Cole a URL do seu webhook Discord no step (Config do canal → Integrações → Webhooks).",
+        warning="Cole o endereço do seu webhook no passo. No Discord: Configurações do canal, Integrações, Webhooks.",
         config={
             "macro_steps": [
                 {"action": "http_request",
@@ -428,12 +395,12 @@ TEMPLATES: list[Template] = [
     ),
     Template(
         id="telegram_bot_notify",
-        name="Notificar Telegram (Bot)",
+        name="Avisar no Telegram",
         category=CAT_INTEG,
         icon="✈",
-        description="Manda mensagem via bot do Telegram. Precisa de bot token (@BotFather) e chat_id.",
+        description="Envia uma mensagem pelo seu bot do Telegram. Crie o bot conversando com @BotFather.",
         type="macro",
-        warning="Substitua BOT_TOKEN e CHAT_ID na URL. Crie bot em @BotFather no Telegram.",
+        warning="Troque BOT_TOKEN no endereço e CHAT_ID no conteúdo do passo pelos seus.",
         config={
             "macro_steps": [
                 {"action": "http_request",
@@ -449,12 +416,12 @@ TEMPLATES: list[Template] = [
     ),
     Template(
         id="alert_when_text_appears",
-        name="Alerta: texto na tela → Discord",
+        name="Avisar quando um texto aparecer",
         category=CAT_INTEG,
         icon="🚨",
-        description="Vigia a tela toda. Quando 'GAME OVER' aparece (OCR), avisa no Discord. Edite o texto e URL.",
+        description="Procura “GAME OVER” na tela. Quando aparece, clica nele e avisa no Discord.",
         type="macro",
-        warning="Loop infinito + OCR a cada 2s. Edite o trigger 'GAME OVER' e a URL do webhook. Precisa do Tesseract OCR instalado.",
+        warning="Troque o texto procurado e o endereço do webhook. Precisa do Tesseract OCR instalado.",
         config={
             "macro_steps": [
                 {"action": "click_text",
@@ -481,7 +448,7 @@ TEMPLATES: list[Template] = [
         name="Saudação rápida",
         category=CAT_HS,
         icon="👋",
-        description="':oi:' → 'Olá! Tudo bem?'",
+        description="Digite :oi: e ele vira “Olá! Tudo bem?”.",
         type="hotstring",
         config={
             "trigger": ":oi:",
@@ -492,10 +459,10 @@ TEMPLATES: list[Template] = [
     ),
     Template(
         id="hs_lorem",
-        name="Lorem ipsum",
+        name="Texto de exemplo",
         category=CAT_HS,
         icon="📝",
-        description="':loren:' → texto Lorem Ipsum de 30 palavras pra testar layouts.",
+        description="Digite :loren: e ele vira um Lorem Ipsum, para testar a aparência de páginas.",
         type="hotstring",
         config={
             "trigger": ":loren:",
@@ -511,7 +478,7 @@ TEMPLATES: list[Template] = [
         name="Horário comercial",
         category=CAT_HS,
         icon="🕐",
-        description="':horario:' → 'Segunda a sexta, 9h às 18h. Sábado 9h às 13h.'",
+        description="Digite :horario: e ele vira “Segunda a sexta, 9h às 18h. Sábado 9h às 13h.”",
         type="hotstring",
         config={
             "trigger": ":horario:",
@@ -525,7 +492,7 @@ TEMPLATES: list[Template] = [
         name="Link do Google Meet",
         category=CAT_HS,
         icon="🎥",
-        description="':meet:' → seu link permanente do Google Meet (edite depois).",
+        description="Digite :meet: e ele vira o seu link do Meet. Troque o texto pelo seu.",
         type="hotstring",
         config={
             "trigger": ":meet:",
@@ -539,7 +506,7 @@ TEMPLATES: list[Template] = [
         name="Link do Zoom",
         category=CAT_HS,
         icon="📹",
-        description="':zoom:' → seu link permanente do Zoom (edite depois).",
+        description="Digite :zoom: e ele vira o seu link do Zoom. Troque o texto pelo seu.",
         type="hotstring",
         config={
             "trigger": ":zoom:",

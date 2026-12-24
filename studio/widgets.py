@@ -13,6 +13,8 @@ from PySide6.QtGui import (QFontMetricsF, QIntValidator, QPainter, QPainterPath,
 from PySide6.QtWidgets import (QAbstractButton, QComboBox, QFrame, QGraphicsOpacityEffect, QHBoxLayout,
                                QLabel, QLineEdit, QScrollArea, QSizePolicy, QSlider, QVBoxLayout, QWidget)
 
+from shiboken6 import isValid
+
 from studio.theme import color, font, mix, paint_icon, theme
 
 Q = QEasingCurve.Type
@@ -109,6 +111,17 @@ class _FocusMixin:
         self.update()
 
 
+class _EnterMixin:
+    """Enter aciona o botão em foco, como no resto do Windows. Sem isso, subiria até o painel e o confirmaria."""
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if not event.isAutoRepeat():
+                self.click()
+        else:
+            super().keyPressEvent(event)
+
+
 # ─────────────────────────────────────────────────────────────
 # Textos e disposição
 # ─────────────────────────────────────────────────────────────
@@ -194,7 +207,7 @@ class Card(QFrame):
 # ─────────────────────────────────────────────────────────────
 # Botões
 # ─────────────────────────────────────────────────────────────
-class Btn(_FocusMixin, QAbstractButton):
+class Btn(_EnterMixin, _FocusMixin, QAbstractButton):
     """Botão com hover suave. `kind`: primary, soft, danger, chip ou mini (só ícone)."""
 
     HEIGHT = {"primary": 58, "soft": 44, "danger": 44, "chip": 32, "mini": 32}
@@ -491,7 +504,7 @@ class Segmented(_FocusMixin, QWidget):
         _focus_ring(painter, self, QRectF(self.rect()), 10)
 
 
-class KeyCap(_FocusMixin, QAbstractButton):
+class KeyCap(_EnterMixin, _FocusMixin, QAbstractButton):
     """Mostra uma tecla; pisca enquanto espera a nova."""
 
     def __init__(self, text: str) -> None:
@@ -509,6 +522,10 @@ class KeyCap(_FocusMixin, QAbstractButton):
 
     def sizeHint(self) -> QSize:  # noqa: N802
         return QSize(max(104, round(QFontMetricsF(font(14, 600)).horizontalAdvance(self.text())) + 28), 36)
+
+    @property
+    def waiting(self) -> bool:
+        return self._waiting
 
     def set_waiting(self, waiting: bool) -> None:
         self._waiting, self._blink = waiting, 0
@@ -559,7 +576,6 @@ class NumField(QWidget):
         self.edit.installEventFilter(self)
         self._allow_empty = allow_empty
         self.edit.textEdited.connect(self.changed)
-        self.edit.editingFinished.connect(self._fix)
         self.setLayout(row(self.edit, spacing=8))
         if unit:
             self.layout().addWidget(label(unit, "mut", wrap=False))
@@ -573,9 +589,15 @@ class NumField(QWidget):
             self.edit.setText(str(value))
 
     def _fix(self) -> None:
-        if not self.edit.text().strip("-") and not self._allow_empty:
-            self.edit.setText(str(self.low))
-            self.changed.emit(self.edit.text())
+        """Ao sair do campo, troca vazio ou valor fora do limite por um que vale."""
+        text = self.edit.text()
+        if text.strip("-"):
+            fixed = str(max(self.low, min(self.high, int(text))))
+        else:
+            fixed = "" if self._allow_empty else str(max(self.low, min(self.high, 0)))
+        if fixed != text:
+            self.edit.setText(fixed)
+            self.changed.emit(fixed)
 
     def _bump(self, delta: int) -> None:
         try:
@@ -586,6 +608,11 @@ class NumField(QWidget):
         self.changed.emit(self.edit.text())
 
     def eventFilter(self, _obj, event) -> bool:  # noqa: N802
+        # O Qt não emite editingFinished quando o valor é inválido, justo o caso a corrigir
+        if event.type() == QEvent.Type.FocusOut or (
+                event.type() == QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)):
+            self._fix()
+            return False
         if event.type() == QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down):
             step = 10 if event.modifiers() & Qt.KeyboardModifier.ShiftModifier else 1
             self._bump(step if event.key() == Qt.Key.Key_Up else -step)
@@ -744,7 +771,7 @@ class Collapse(Card):
             self._place(self._size.value)
 
 
-class _CollapseHeader(_FocusMixin, QAbstractButton):
+class _CollapseHeader(_EnterMixin, _FocusMixin, QAbstractButton):
     def __init__(self, title: str, on_click: Callable[[], None]) -> None:
         super().__init__()
         self.turn = 0.0
@@ -1020,7 +1047,7 @@ class PhoneMock(QWidget):
 # ─────────────────────────────────────────────────────────────
 # Navegação, páginas e avisos
 # ─────────────────────────────────────────────────────────────
-class _NavItem(_FocusMixin, QAbstractButton):
+class _NavItem(_EnterMixin, _FocusMixin, QAbstractButton):
     def __init__(self, icon: str, text: str) -> None:
         super().__init__()
         self._icon = icon
@@ -1379,7 +1406,7 @@ class Sheet(QWidget):
         self._effect = QGraphicsOpacityEffect(self.panel, opacity=1)
         self.panel.setGraphicsEffect(self._effect)
         self._show.to(0, self._remove)
-        if self._previous_focus:
+        if self._previous_focus and isValid(self._previous_focus):   # a lista atrás pode ter sido refeita
             self._previous_focus.setFocus()
         self.done.emit(result)
 
