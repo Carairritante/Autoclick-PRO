@@ -11,7 +11,8 @@ if (-not $MaquinaDescartavel) { throw "Este teste apaga os perfis do usuário. L
 $setup = (Resolve-Path "dist\AutoClickPro-Setup.exe").Path
 $app = "$env:LOCALAPPDATA\Programs\AutoClick Pro"
 $exe = "$app\AutoClickPro.exe"
-$reader = "$app\leitura"
+$readerFolder = "$app\leitura"
+$ProgressPreference = "SilentlyContinue"      # a barra deixa os downloads lentos
 $old = "$env:LOCALAPPDATA\AutoClickPro"
 $desktop = [Environment]::GetFolderPath("Desktop") + "\AutoClick Pro.lnk"
 $menu = [Environment]::GetFolderPath("Programs") + "\AutoClick Pro.lnk"
@@ -37,7 +38,7 @@ function Check-Parts([bool]$Reader) {
     $found = if (Test-Path dist\verificacao.txt) { Get-Content dist\verificacao.txt -Encoding UTF8 }
     $found | Write-Host
     Check "todas as peças funcionam" ($ended -and $p.ExitCode -eq 0)
-    Check "leitura de tela instalada: $Reader" (($Reader -eq (Test-Path $reader)) -and
+    Check "leitura de tela instalada: $Reader" (($Reader -eq (Test-Path $readerFolder)) -and
         ($Reader -eq [bool]($found -match "busca de imagem")) -and ($Reader -eq [bool]($found -match "em português")))
 }
 
@@ -115,7 +116,7 @@ Check "instalador terminou sem perguntar nada" ($p.WaitForExit(300000) -and $p.E
 Check "app reaberto sozinho" (Wait-Until { (App-Process).MainWindowTitle -like "AutoClick Pro*" })
 Check "é o app novo" (@(App-Process).Count -eq 1 -and (App-Process).Id -ne $before)
 Check "continua abrindo com o Windows" ((Startup-Entry) -eq "`"$exe`" --bandeja")
-Check "leitura de tela mantida" (Test-Path "$reader\cv2")
+Check "leitura de tela mantida" (Test-Path "$readerFolder\cv2")
 Check "atalhos mantidos" ((Test-Path $desktop) -and (Test-Path $menu))
 
 Write-Host "`n== Desinstalar com o app aberto"
