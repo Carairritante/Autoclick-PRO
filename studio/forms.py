@@ -128,16 +128,30 @@ class _Key(_Line):
     def extras(self) -> list[QWidget]:
         self.field.setCompleter(QCompleter(COMMON_KEYS, self))
         self.field.completer().activated.connect(self.quiet)
-        self.detect = Btn("Detectar", on_click=self._listen, tip="Aperte a tecla em vez de escrever o nome")
+        self.detect = Btn("Detectar", on_click=self._listen, tip="Aperte a tecla ou a combinação em vez de escrever")
+        self._listening = False
+        self.form.app.listening_changed.connect(self._listening_changed)
         return [self.detect]
 
     def _listen(self) -> None:
-        self.detect.set_look("Aperte a tecla…")
-        self.form.app.listen_key(self._heard)
+        if self._listening:
+            self.form.app.cancel_listen()          # segundo clique desiste
+            return
+        self.form.app.listen_key(lambda key: self.form.put(**{self.name: key}))
+        self._set_listening(True)
 
-    def _heard(self, key: str) -> None:
-        self.detect.set_look("Detectar")
-        self.form.put(**{self.name: key})
+    def _listening_changed(self, on: bool) -> None:
+        if not on:
+            self._set_listening(False)
+
+    def _set_listening(self, on: bool) -> None:
+        self._listening = on
+        self.detect.set_look("Aperte a tecla…" if on else "Detectar")
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        super().hideEvent(event)
+        if self._listening:
+            self.form.app.cancel_listen()          # painel fechado: a próxima tecla não é mais para ele
 
 
 class _Window(_Line):
@@ -365,7 +379,7 @@ class _Macro(_Control):
         self.kind = Segmented([("slot", "Perfil salvo"), ("file", "Arquivo")], name="Origem do macro")
         self.kind.changed.connect(self._switch)
         app = self.form.app
-        self.slots = Select([(str(n), app.slot_label(n)) for n in (1, 2, 3)], name="Perfil")
+        self.slots = Select([(str(n), app.slot_label(n) + ("" if app.slot_used(n) else " (vazio)")) for n in (1, 2, 3)], name="Perfil")
         self.slots.changed.connect(lambda slot: self.form.put(**{self.f.names[1]: slot}))
         self.file = Btn("Escolher arquivo", icon="folder", on_click=self._open)
         self.setLayout(col(self.kind, self.slots, self.file, spacing=8))

@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable
+import unicodedata
+from collections.abc import Callable, Iterable
 from datetime import date, datetime
 
 from PySide6.QtCore import QDate, QPointF, QRectF, Qt, QTime, QTimer
@@ -18,13 +19,18 @@ from core.windows import list_visible_windows
 from studio.forms import Form
 from studio.schema import (ACTIONS, CATEGORIES, STEP_FIELDS, F, build_step, clean, problem, start_values)
 from studio.theme import color, font, mix, paint_icon
-from studio.widgets import (HAND, Anim, Btn, Empty, RuleRow, Segmented, Sheet, SwitchLine, box, clear, col, label,
-                            row)
+from studio.widgets import (HAND, Anim, Btn, Empty, RuleRow, Segmented, Sheet, SwitchLine, _EnterMixin, box, clear, col,
+                            label, row)
 from ui.templates import CATEGORIES_ORDER, TEMPLATES, Template
 from ui.theme import PIX_KEY, PIX_OWNER
 
 WEEKDAYS = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
 BROWSERS = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe"}
+
+
+def plain(text: str) -> str:
+    """Minúsculas e sem acento, para a busca achar "variável" quando se digita "variavel"."""
+    return "".join(c for c in unicodedata.normalize("NFD", text.lower()) if not unicodedata.combining(c))
 
 
 def confirm(window, title: str, text: str, ok: str, on_yes: Callable[[], None], danger: bool = True) -> Sheet:
@@ -44,7 +50,7 @@ def message(window, title: str, text: str) -> Sheet:
 # ─────────────────────────────────────────────────────────────
 # Escolher ação
 # ─────────────────────────────────────────────────────────────
-class _Tile(QAbstractButton):
+class _Tile(_EnterMixin, QAbstractButton):
     """Cartão de ação: ícone colorido, nome e explicação."""
 
     def __init__(self, icon: str, shade: str, title: str, text: str) -> None:
@@ -96,7 +102,6 @@ class ActionSheet(Sheet):
         self.search = QLineEdit()
         self.search.setPlaceholderText("O que você quer fazer? Ex.: esperar, clicar, tecla")
         self.search.textChanged.connect(self._filter)
-        self.search.returnPressed.connect(self._first)
         self.add(self.search)
         self._groups: list[tuple[QLabel, QGridLayout, QWidget, list[tuple[_Tile, str]]]] = []
         for category, title in CATEGORIES.items():
@@ -110,7 +115,7 @@ class ActionSheet(Sheet):
                 if action.category == category:
                     tile = _Tile(action.icon, category, action.label, action.text)
                     tile.clicked.connect(lambda _c=False, n=name: self.close_with(n))
-                    tiles.append((tile, f"{action.label} {action.text} {name} {title}".lower()))
+                    tiles.append((tile, plain(f"{action.label} {action.text} {name} {title}")))
             heading, holder = label(title, "mut"), box(grid)
             self.add(heading, holder)
             self._groups.append((heading, grid, holder, tiles))
@@ -120,7 +125,7 @@ class ActionSheet(Sheet):
         self._filter("")
 
     def _filter(self, text: str) -> None:
-        words = text.lower().split()
+        words = plain(text).split()
         found = 0
         for heading, grid, holder, tiles in self._groups:
             shown = [tile for tile, about in tiles if all(word in about for word in words)]
@@ -134,7 +139,8 @@ class ActionSheet(Sheet):
             found += len(shown)
         self.none.setVisible(not found)
 
-    def _first(self) -> None:
+    def accept(self) -> None:
+        """Enter escolhe a primeira ação da busca; sem busca, não há o que confirmar."""
         if not self.search.text().strip():
             return
         for *_rest, tiles in self._groups:
@@ -192,10 +198,10 @@ def item_sheet(window, title: str, schema: list, cls, item, check: Callable[[obj
 
 
 class HotstringSheet(Sheet):
-    def __init__(self, window, item: dict | None = None) -> None:
+    def __init__(self, window, item: dict | None = None, taken: Iterable[str] = ()) -> None:
         super().__init__(window, "Editar atalho" if item else "Novo atalho", 520)
         item = item or {}
-        self._item = item
+        self._item, self._taken = item, set(taken)
         self.trigger = QLineEdit(item.get("trigger", ""))
         self.trigger.setPlaceholderText(":oi:")
         self.text = QPlainTextEdit(item.get("expand", ""))
@@ -212,8 +218,10 @@ class HotstringSheet(Sheet):
 
     def accept(self) -> None:
         trigger = self.trigger.text().strip()
-        if not trigger:
-            self.error.setText("Falta a sigla.")
+        why = "Falta a sigla." if not trigger else "Falta o texto." if not self.text.toPlainText() else \
+            f"Você já tem um atalho {trigger}." if trigger in self._taken else ""
+        if why:
+            self.error.setText(why)
             self.error.show()
             return
         self.close_with({"enabled": True} | self._item | {
@@ -276,7 +284,9 @@ class ScheduleSheet(Sheet):
             self._fail("Escolha o arquivo do macro.")
         else:
             self.close_with(ScheduleRule(
-                id=self._rule.id, name=self.name.text().strip(), enabled=True, freq=freq,
+                id=self._rule.id, name=self.name.text().strip(),
+                enabled=self._rule.enabled or freq == "once",      # a de uma vez só se desliga depois de rodar
+                freq=freq,
                 time=self.time.time().toString("HH:mm"), weekdays=weekdays,
                 date=self.date.date().toString("yyyy-MM-dd") if freq == "once" else "",
                 macro_kind=self.form.values["macro_kind"], macro_target=target))
@@ -300,17 +310,25 @@ class WindowSheet(Sheet):
         self.search.setPlaceholderText("Procurar pelo título")
         self.list = col(spacing=6)
         self.add(self.search, self.list)
-        self.body.addStretch(1)
         buttons = []
         for hwnd, title in list_visible_windows():
             button = Btn(title if len(title) <= 58 else title[:57] + "…", icon="window")
             button.clicked.connect(lambda _c=False, found=(hwnd, title): self.close_with(found))
-            buttons.append((button, title.lower()))
+            buttons.append((button, plain(title)))
             self.list.addWidget(button)
         if not buttons:
             self.add(label("Nenhuma janela aberta foi encontrada.", "mut"))
-        self.search.textChanged.connect(
-            lambda text: [button.setVisible(text.lower() in title) for button, title in buttons])
+        none = label("Nenhuma janela com esse título.", "mut")
+        none.hide()
+        self.add(none)
+        self.body.addStretch(1)
+
+        def search(text: str) -> None:
+            for button, title in buttons:
+                button.setVisible(plain(text) in title)
+            none.setVisible(bool(buttons) and not any(plain(text) in title for _button, title in buttons))
+
+        self.search.textChanged.connect(search)
 
     def accept(self) -> None:
         pass   # escolher é clicar numa janela
@@ -484,7 +502,7 @@ def pix_sheet(window) -> Sheet:
     return sheet.open()
 
 
-class _TemplateCard(QAbstractButton):
+class _TemplateCard(_EnterMixin, QAbstractButton):
     KINDS = {"autoclick": "Clicar", "autokey": "Digitar", "macro": "Macro", "hotstring": "Atalho"}
 
     def __init__(self, template: Template) -> None:
@@ -528,7 +546,7 @@ class _TemplateCard(QAbstractButton):
             painter.drawEllipse(QPointF(18, area.bottom() - 13), 3, 3)
             painter.setPen(color("vision"))
             painter.setFont(font(12))
-            text = self._template.warning.split("\n")[0]
+            text = self._template.warning if "\n" not in self._template.warning else "Mostra o que ajustar antes de usar"
             painter.drawText(QRectF(28, area.bottom() - 22, width - 14, 18), Qt.AlignmentFlag.AlignVCenter,
                              QFontMetricsF(font(12)).elidedText(text, Qt.TextElideMode.ElideRight, width - 16))
 

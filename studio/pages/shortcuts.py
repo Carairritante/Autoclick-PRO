@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QLineEdit
 
-from studio.dialogs import HotstringSheet
+from studio.dialogs import HotstringSheet, confirm
 from studio.widgets import Btn, Card, Empty, Page, RuleRow, SwitchLine, clear, col, label, row
 
 
@@ -67,13 +67,14 @@ class ShortcutsPage(Page):
         return True
 
     def _edit(self, index: int) -> None:
-        HotstringSheet(self.window_, self._items()[index]).open(lambda item: self._save(index, item))
+        items = self._items()
+        taken = [item["trigger"] for i, item in enumerate(items) if i != index]
+        HotstringSheet(self.window_, items[index], taken).open(lambda item: self._save(index, item))
 
     def _remove(self, index: int) -> None:
-        items = self._items()
-        gone = items.pop(index)
-        self.app.save_hotstrings(items)
-        self.app.toast.emit(f"{gone['trigger']} removido", "info")
+        gone = self._items()[index]
+        confirm(self.window_, f"Remover {gone['trigger']}?", "A sigla deixa de virar texto. Não dá para voltar atrás.",
+                "Remover", lambda: self.app.save_hotstrings([item for item in self._items() if item is not gone]))
 
     def _toggle(self, index: int, on: bool) -> None:
         items = self._items()

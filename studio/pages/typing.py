@@ -6,6 +6,7 @@ import re
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QPlainTextEdit
 
+from core.engine import _KEY_TOKEN_MAP
 from studio.controller import number
 from studio.widgets import Btn, Card, NumField, Page, Segmented, SwitchLine, box, col, label, row
 
@@ -19,8 +20,13 @@ def preview(text: str, enter_at_end: bool) -> str:
     """O texto como vai sair, com as teclas especiais entre colchetes."""
     if not text:
         return "Escreva algo para ver como vai sair."
-    shown = re.sub(r"\{([A-Z0-9]+)\}", lambda m: "[Enter]\n" if m[1] == "ENTER" else f"[{_SHOWN.get(m[1], m[1])}]",
-                   text)
+    def show(match) -> str:
+        name = match[1].upper()
+        if match[0].upper() not in _KEY_TOKEN_MAP:
+            return match[0]                # o motor escreve como está
+        return "[Enter]\n" if name == "ENTER" else f"[{_SHOWN.get(name, name)}]"
+
+    shown = re.sub(r"\{(\w+)\}", show, text)
     cut = shown[:PREVIEW_MAX] + ("…" if len(shown) > PREVIEW_MAX else "")
     return cut.rstrip("\n") + (" [Enter]" if enter_at_end else "")
 
@@ -86,7 +92,7 @@ class TypingPage(Page):
         self.preview.setMinimumHeight(150)
         self.preview.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.status = label("", "small")
-        self.start = Btn("Começar", "primary", on_click=self.app.toggle_typing)
+        self.start = Btn("Começar", "primary", on_click=self.app.type_button)
         self.live = Card("Como vai sair", self.preview, 1, self.status, self.start, fill="side", spacing=14)
         self.live.setMinimumHeight(500)
         return self.live

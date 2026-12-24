@@ -1,7 +1,7 @@
 """Janela principal: menu lateral, telas, avisos, bandeja e troca de tema."""
 from __future__ import annotations
 
-from PySide6.QtCore import QRect, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QRect, Qt, QTimer
 from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
@@ -9,7 +9,7 @@ from core import paths
 from core.macro_schema import MacroStep
 from studio.capture import Capture, ClickDot, CountdownBubble, physical_rect
 from studio.controller import Controller, read_json, write_json
-from studio.dialogs import GallerySheet, WindowSheet
+from studio.dialogs import GallerySheet, WindowSheet, confirm, message
 from studio.pages.click import ClickPage
 from studio.pages.macro import MacroPage
 from studio.pages.phone import PhonePage
@@ -18,7 +18,8 @@ from studio.pages.settings import SettingsPage
 from studio.pages.shortcuts import ShortcutsPage
 from studio.pages.typing import TypingPage
 from studio.theme import app_icon, color, font, stylesheet, theme
-from studio.widgets import Btn, Fader, Logo, Nav, PageStack, StatusPill, Toast, box, col, label, row
+from ui.templates import TEMPLATES
+from studio.widgets import Btn, Fader, Logo, Nav, PageStack, Sheet, StatusPill, Toast, box, col, label, row
 
 NAV = [("click", "Clicar"), ("type", "Digitar"), ("macro", "Macros"), ("bolt", "Atalhos"), ("clock", "Agenda"),
        ("phone", "Celular"), ("tune", "Ajustes")]
@@ -34,6 +35,15 @@ class _Side(QWidget):
         painter.fillRect(self.rect(), color("side"))
         painter.setPen(color("line"))
         painter.drawLine(self.width() - 1, 0, self.width() - 1, self.height())
+
+
+class _KeyShield(QObject):
+    """Enquanto se escolhe uma tecla, ela não pode também confirmar o painel ou escrever no campo em foco."""
+
+    KEYS = (QEvent.Type.KeyPress, QEvent.Type.KeyRelease, QEvent.Type.ShortcutOverride)
+
+    def eventFilter(self, _obj, event) -> bool:  # noqa: N802
+        return event.type() in self.KEYS
 
 
 class Window(QWidget):
@@ -52,7 +62,7 @@ class Window(QWidget):
         self._build_tray()
         self._connect()
         for i in range(len(NAV)):
-            QShortcut(QKeySequence(f"Ctrl+{i + 1}"), self, lambda n=i: self.go(n))
+            QShortcut(QKeySequence(f"Ctrl+{i + 1}"), self, lambda n=i: self._go_by_key(n))
         QShortcut(QKeySequence("F11"), self, self._toggle_fullscreen)
 
     # ── montagem ───────────────────────────────────────────────
@@ -92,7 +102,7 @@ class Window(QWidget):
         self.tray = QSystemTrayIcon(app_icon(), self)
         self.tray.setToolTip("AutoClick Pro")
         menu = QMenu(self)
-        self.tray_click = QAction("Começar a clicar", self, triggered=self.app.toggle_clicking)
+        self.tray_click = QAction("Começar a clicar", self, triggered=lambda: self.app.click_button())
         for action in (QAction("Mostrar", self, triggered=self.bring_back), self.tray_click,
                        QAction("Parar tudo", self, triggered=lambda: self.app.stop_all())):
             menu.addAction(action)
@@ -104,14 +114,37 @@ class Window(QWidget):
         self.tray.show()
 
     def _connect(self) -> None:
-        self.app.toast.connect(self.toast.show_text)
+        self.app.toast.connect(self._show_toast)
+        self._shield = _KeyShield(self)
+        self.app.listening_changed.connect(self._shield_keys)
         self.app.countdown.connect(self.bubble.show_count)
         self.app.running_changed.connect(self._show_state)
         self.app.prefs_changed.connect(self._show_state)
         self.app.tray_note.connect(lambda text, title: self.tray.showMessage(title, text, app_icon(), 6000))
         self._show_state()
 
+    def _show_toast(self, text: str, level: str) -> None:
+        self.toast.show_text(text, level)
+        if level in ("warning", "error") and (not self.isVisible() or self.isMinimized()):
+            self.tray.showMessage("AutoClick Pro", text, app_icon(), 5000)   # escondido, ninguém veria o aviso
+
+    def _shield_keys(self, listening: bool) -> None:
+        qt = QApplication.instance()
+        if listening:
+            qt.installEventFilter(self._shield)
+        else:       # o Qt pode receber a tecla um pouco depois do gancho
+            QTimer.singleShot(150, self, lambda: None if self.app.listening else qt.removeEventFilter(self._shield))
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and not self.isActiveWindow():
+            self.app.cancel_listen()     # foi para outro programa: o que digitar lá não é a tecla escolhida
+
     # ── navegação ──────────────────────────────────────────────
+    def _go_by_key(self, index: int) -> None:
+        if not any(sheet.isVisible() for sheet in self.findChildren(Sheet)):   # painel aberto: a tela atrás não muda
+            self.go(index)
+
     def go(self, index: int) -> None:
         self.nav.select(index)
         self.pages.go(index)
@@ -121,11 +154,23 @@ class Window(QWidget):
         GallerySheet(self, welcome).open(self._use_example)
 
     def _use_example(self, template) -> None:
+        text = self.app.script.type_text
+        if template.type == "autokey" and text and text not in {t.config.get("type_text") for t in TEMPLATES}:
+            confirm(self, "Trocar o texto?", "O texto que está na tela Digitar será substituído pelo do exemplo.",
+                    "Trocar", lambda: self._apply_example(template), danger=False)
+        else:
+            self._apply_example(template)
+
+    def _apply_example(self, template) -> None:
         page = self.app.apply_template(template)
-        if page is not None:
-            self.go(page)
-            note = template.warning.split("\n")[0]
-            self.app.toast.emit(note or f"“{template.name}” está pronto para usar", "warning" if note else "success")
+        if page is None:
+            return
+        self.go(page)
+        if "\n" in template.warning:       # passo a passo: não cabe num aviso que some
+            message(self, template.name, template.warning)
+        else:
+            self.app.toast.emit(template.warning or f"“{template.name}” está pronto para usar",
+                                "warning" if template.warning else "success")
 
     def pick_window(self, done) -> None:
         """Escolhe uma janela aberta: `done(identificador, título)`."""
@@ -145,11 +190,13 @@ class Window(QWidget):
             text, dot = "Clicando", "green"
         elif app.typing:
             text, dot = "Digitando", "green"
+        elif app.waiting:
+            text, dot = "Começando…", "vision"
         self.status.set(text, dot)
         self.stop.set_look(key=app.prefs.hk_stop.upper())
         self.stop.setVisible(app.busy)
         self.tray.setToolTip(f"AutoClick Pro: {text.lower()}")
-        self.tray_click.setText("Parar de clicar" if app.clicking else "Começar a clicar")
+        self.tray_click.setText("Parar de clicar" if app.clicking or app.waiting else "Começar a clicar")
         if app.clicking and app.script.overlay:
             self._dot_timer.start()
         else:
@@ -183,12 +230,17 @@ class Window(QWidget):
         # Só volta para o lugar antigo se ele ainda aparecer em algum monitor
         if any(screen.availableGeometry().intersected(place).width() > 200 for screen in QGuiApplication.screens()):
             self.setGeometry(place)
+            if saved.get("max"):
+                self.setWindowState(Qt.WindowState.WindowMaximized)
 
     def _save_look(self) -> None:
         place = self.normalGeometry()
+        if place.isEmpty():
+            place = self.geometry()      # aberta direto na bandeja, nunca apareceu
         try:
             write_json(paths.WINDOW_PATH, {"x": place.x(), "y": place.y(), "w": place.width(),
-                                              "h": place.height(), "theme": theme.mode})
+                                              "h": place.height(), "theme": theme.mode,
+                                            "max": self.isMaximized()})
         except OSError:
             pass   # perder a posição da janela não atrapalha o uso
 
@@ -228,7 +280,8 @@ class Window(QWidget):
         self.open_gallery(welcome=True)
 
     def bring_back(self) -> None:
-        self.showNormal() if self.isMinimized() else self.show()
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)   # maximizada continua maximizada
+        self.show()
         self.raise_()
         self.activateWindow()
 

@@ -17,6 +17,19 @@ SPEEDS = [("0.5", "Metade da velocidade"), ("1", "Velocidade normal"), ("2", "2�
 UNKNOWN = Action("Passo", "note", "note", "")
 
 
+def block_problems(steps: list[MacroStep]) -> dict[int, str]:
+    """Passos de "Se" sem par, com o que falta em cada um."""
+    problems, open_blocks = {}, []
+    for index, step in enumerate(steps):
+        if step.action == "if":
+            open_blocks.append(index)
+        elif step.action in ("else", "endif") and not open_blocks:
+            problems[index] = "falta o “Se” antes"
+        elif step.action == "endif":
+            open_blocks.pop()
+    return problems | {index: "falta o “Fim do se”" for index in open_blocks}
+
+
 def indents(steps: list[MacroStep]) -> list[int]:
     """Recuo de cada passo dentro dos blocos "Se"."""
     levels, level = [], 0
@@ -34,6 +47,7 @@ class StepList(QWidget):
 
     edit = Signal(int)
     HEIGHT = 54
+    PAIRS = ("else", "endif")            # não têm nada para editar
     ACTIONS = [("trash", "Remover"), ("copy", "Duplicar"), ("edit", "Editar")]   # da direita para a esquerda
 
     def __init__(self, app) -> None:
@@ -48,6 +62,8 @@ class StepList(QWidget):
         self._hover = Anim(self, ms=160)
         self._flash = Anim(self, ms=900)
         self._flashed: range = range(0)
+        self._shown: list[MacroStep] = []
+        self._problems: dict[int, str] = {}
         self._count = 0
         self._scroll_timer = QTimer(self, interval=16)
         self._scroll_timer.timeout.connect(self._auto_scroll)
@@ -65,14 +81,18 @@ class StepList(QWidget):
         return self.app.steps
 
     def reload(self) -> None:
-        added = len(self.steps) - self._count
+        before, self._shown = self._shown, list(self.steps)
         self._count = len(self.steps)
-        self._levels = indents(self.steps)
+        added = self._count - len(before)
+        self._levels, self._problems = indents(self.steps), block_problems(self.steps)
+        self._press, self._drag = None, -1        # a lista mudou no meio de um arraste
+        self._scroll_timer.stop()
         self.selected = min(self.selected, self._count - 1)
         self._over = -1
         self.setFixedHeight(max(1, self._count * self.HEIGHT))
         if added > 0:
-            self._flashed = range(self._count - added, self._count)
+            first = next((i for i, (old, new) in enumerate(zip(before, self._shown)) if old != new), len(before))
+            self._flashed = range(first, first + added)
             self._flash.jump(1)
             self._flash.to(0)
         self.update()
@@ -123,7 +143,8 @@ class StepList(QWidget):
             self._hover.to(1)
         if (over, action) != (self._over, self._over_action):
             self._over, self._over_action = over, action
-            self.setToolTip(self.ACTIONS[action][1] if action >= 0 and over >= 0 else "")
+            self.setToolTip("" if over < 0 else self.ACTIONS[action][1] if action >= 0 else
+                            " ".join(text for text, _strong in summary(self.steps[over], self._target_name)))
             self.setCursor(Qt.CursorShape.PointingHandCursor if action >= 0 else Qt.CursorShape.ArrowCursor)
             self.update()
 
@@ -197,6 +218,8 @@ class StepList(QWidget):
             target = index + (1 if key == Qt.Key.Key_Down else -1)
             if not alt or self.app.move_step(index, target):
                 self.select(target)
+        elif ctrl and key == Qt.Key.Key_Z:
+            self.app.undo()
         elif index >= 0 and key == Qt.Key.Key_Delete:
             self._act("trash", index)
         elif index >= 0 and ctrl and key == Qt.Key.Key_D:
@@ -257,6 +280,8 @@ class StepList(QWidget):
         if over:
             painter.setOpacity(self._hover.value)
             for place, (icon, _tip) in enumerate(self.ACTIONS):
+                if icon == "edit" and step.action in self.PAIRS:
+                    continue
                 spot = self.width() - 10 - 32 * (place + 1)
                 if place == self._over_action:
                     painter.setPen(Qt.PenStyle.NoPen)
@@ -266,11 +291,14 @@ class StepList(QWidget):
             painter.setOpacity(1)
             right = self.width() - 10 - 32 * len(self.ACTIONS) - 6
         else:
-            note = side_note(step)
-            if note:
+            problem = self._problems.get(index, "")
+            note = problem or side_note(step)
+            width = QFontMetricsF(font(13)).horizontalAdvance(note) + 4
+            room = right - x - 42
+            # Sem espaço para os dois, o passo importa mais que os detalhes dele
+            if note and (problem or width + 12 + min(self._text_width(step), 130) <= room):
                 painter.setFont(font(13))
-                painter.setPen(color("mut"))
-                width = QFontMetricsF(font(13)).horizontalAdvance(note) + 4
+                painter.setPen(color("red_text" if problem else "mut"))
                 painter.drawText(QRectF(right - width, area.top(), width, area.height()),
                                  Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, note)
                 right -= width + 12
@@ -291,6 +319,10 @@ class StepList(QWidget):
                 break
             x += metrics.horizontalAdvance(text) + 5
 
+    def _text_width(self, step: MacroStep) -> float:
+        return sum(QFontMetricsF(font(14, 600 if strong else 400)).horizontalAdvance(text) + 5
+                   for text, strong in summary(step, self._target_name))
+
     def _target_name(self, target_id: str) -> str:
         target = self.app.targets.get_by_id(target_id)
         return target.name if target else ""
@@ -302,7 +334,7 @@ class MacroPage(Page):
         self.window_, self.app = window, window.app
         app = self.app
         self.record = Btn("Gravar", icon="dot", on_click=lambda: app.toggle_recording(self.clicked_record))
-        self.undo = Btn(kind="mini", icon="undo", tip="Desfazer", on_click=app.undo)
+        self.undo = Btn(kind="mini", icon="undo", tip="Desfazer (Ctrl+Z)", on_click=app.undo)
         self.wipe = Btn(kind="mini", icon="trash", tip="Apagar todos os passos", on_click=self._ask_clear)
         self.add = Btn("Adicionar passo", icon="plus", on_click=self.new_step)
         for button in (self.undo, self.wipe, self.record, self.add):
@@ -395,7 +427,8 @@ class MacroPage(Page):
     def _insert(self, step: MacroStep) -> None:
         """Entra depois do passo selecionado ou no fim."""
         place = self.list.selected + 1 if self.list.selected >= 0 else len(self.app.steps)
-        self.app.add_step(step, place)
+        # O “Se” já entra com o fim dele; o próximo passo cai entre os dois
+        self.app.add_steps([step, MacroStep("endif")] if step.action == "if" else [step], place)
         self.list.select(place)
 
     def edit_step(self, index: int) -> None:
@@ -417,8 +450,12 @@ class MacroPage(Page):
         item_sheet(self.window_, "Parar sozinho", STOP_FIELDS, StopCondition, item, stop_problem).open(save)
 
     def _drop_stop(self, index: int) -> None:
-        del self.app.stops[index]
-        self.app.stops_changed.emit()
+        def drop() -> None:
+            del self.app.stops[index]
+            self.app.stops_changed.emit()
+
+        name = self.app.stops[index].label or "Sem nome"
+        confirm(self.window_, f"Remover “{name}”?", "O macro deixa de parar sozinho por esta condição.", "Remover", drop)
 
     def clicked_record(self, step: MacroStep) -> bool:
         """O clique em "Parar" também é gravado; aqui se reconhece para tirá-lo do macro."""
@@ -427,6 +464,7 @@ class MacroPage(Page):
     # ── exibição ───────────────────────────────────────────────
     def _fill(self) -> None:
         s = self.app.script
+        self.list.selected = -1        # outro macro: o próximo passo entra no fim
         self.repeat.set(s.macro_rep_mode)
         self.count.set(s.macro_rep_count)
         self.count.setVisible(s.macro_rep_mode == "count")
