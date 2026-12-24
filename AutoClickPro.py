@@ -3,6 +3,9 @@ AutoClickPro.py — Ponto de entrada.
 
 Execute: python AutoClickPro.py             (interface Estúdio, em studio/)
          python AutoClickPro.py --classica  (interface antiga, em ui/)
+         --bandeja    abre escondido, ao lado do relógio (usado ao ligar o Windows)
+         --fechar     fecha o app que estiver aberto (usado pelo instalador)
+         --verificar  confere se a instalação está completa (core/selfcheck.py)
 Build:   python build.py
 """
 import os
@@ -98,6 +101,12 @@ def _run() -> None:
 
 
 if __name__ == "__main__":
+    if "--fechar" in sys.argv:
+        from studio.app import close_running_instance
+        sys.exit(0 if close_running_instance() else 1)
+    if "--verificar" in sys.argv:
+        from core.selfcheck import run as verify
+        sys.exit(verify(sys.argv[sys.argv.index("--verificar") + 1]))
     _mutex = _acquire_single_instance_lock()
 
     try:

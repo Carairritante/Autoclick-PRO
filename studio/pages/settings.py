@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QFileDialog, QLineEdit
 
+from core import paths
+from core.version import VERSION
 from studio.controller import HOTKEYS
 from studio.dialogs import confirm, message, pix_sheet
 from studio.theme import theme
@@ -72,7 +74,7 @@ class SettingsPage(Page):
                                                on_click=self.window_.open_gallery))
 
     def _about_card(self) -> Card:
-        return Card("Sobre", label("Grátis e de código aberto, com licença AGPL-3.0.", "mut"),
+        return Card("Sobre", label(f"Versão {VERSION}. Grátis e de código aberto, com licença AGPL-3.0.", "mut"),
                     label(SITE, "small"),
                     row(Btn("Apoiar com PIX", icon="heart", on_click=lambda: pix_sheet(self.window_)),
                         Btn("Desinstalar", icon="trash", on_click=self._ask_uninstall), 1, spacing=8))
@@ -136,6 +138,8 @@ class SettingsPage(Page):
                 message(self.window_, "O app não está instalado",
                         "Ele está rodando direto da pasta. Para remover, feche o app e apague a pasta.")
 
+        if paths.INSTALLED and self.app.uninstall():
+            return      # o desinstalador confirma, pergunta sobre os perfis e fecha o app
         confirm(self.window_, "Desinstalar o AutoClick PRO?", "Remove o app, os atalhos do Windows e os seus perfis.",
                 "Continuar", second)
 

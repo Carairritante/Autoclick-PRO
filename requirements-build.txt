@@ -1,0 +1,3 @@
+# Só para gerar o instalador (python build.py)
+-r requirements.txt
+pyinstaller==6.22.3

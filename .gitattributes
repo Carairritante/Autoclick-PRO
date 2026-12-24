@@ -1,2 +1,5 @@
 # O cmd do Windows pode não achar os rótulos (goto/call) de um .bat com fim de linha LF
 *.bat text eol=crlf
+# O PowerShell do Windows e o Inno Setup só leem acentos com a marca UTF-8 (BOM) no início
+*.iss text eol=crlf
+*.ps1 text eol=crlf

@@ -7,6 +7,7 @@ Para portar para outro OS, substitua apenas as implementações desta classe.
 from __future__ import annotations
 
 import ctypes
+import glob
 import os
 import re
 import time
@@ -15,14 +16,17 @@ from typing import Tuple
 
 import pyautogui
 
+from core.paths import APP_DIR
+
 
 def _autodetect_tesseract() -> None:
     """Procura tesseract.exe em locais comuns e configura pytesseract.
 
-    Útil se Tesseract foi instalado mas o PATH ainda não foi refrescado
-    (shell aberto antes da instalação), ou se está num local custom.
+    O instalador já traz um, na pasta do app. Se o PC tiver outro com mais
+    idiomas, usa o do PC.
     """
     candidates = [
+        os.path.join(APP_DIR, "tesseract", "tesseract.exe"),
         r"C:\Program Files\Tesseract-OCR\tesseract.exe",
         r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
     ]
@@ -30,14 +34,16 @@ def _autodetect_tesseract() -> None:
     if local_app:
         candidates.append(os.path.join(local_app, "AutoClickPro", "tesseract", "tesseract.exe"))
 
-    for path in candidates:
-        if os.path.exists(path):
-            try:
-                import pytesseract
-                pytesseract.pytesseract.tesseract_cmd = path
-            except ImportError:
-                pass
-            return
+    def languages(path: str) -> int:
+        return len(glob.glob(os.path.join(os.path.dirname(path), "tessdata", "*.traineddata")))
+
+    found = [path for path in candidates if os.path.exists(path)]
+    if found:
+        try:
+            import pytesseract
+            pytesseract.pytesseract.tesseract_cmd = max(found, key=languages)   # no empate, o do app
+        except ImportError:
+            pass
 
 
 _autodetect_tesseract()

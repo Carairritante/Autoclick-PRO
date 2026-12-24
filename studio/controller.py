@@ -891,6 +891,12 @@ class Controller(QObject):
     # ─────────────────────────────────────────────────────────────
     def uninstall(self) -> bool:
         """Abre o desinstalador, que espera o app fechar. False se o app não foi instalado."""
+        if paths.INSTALLED:
+            program = os.path.join(paths.APP_DIR, "unins000.exe")
+            if not os.path.exists(program):
+                return False
+            subprocess.Popen([program])
+            return True
         folder = os.path.join(os.environ.get("LOCALAPPDATA", ""), "AutoClickPro")
         script = os.path.join(folder, "desinstalar.bat")
         if not os.path.exists(script):
