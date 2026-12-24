@@ -6,17 +6,21 @@ Para portar para outro OS, substitua apenas as implementações desta classe.
 """
 from __future__ import annotations
 
+import base64
 import ctypes
+import functools
 import glob
+import io
 import os
 import re
 import time
 from ctypes import wintypes
-from typing import Tuple
+from typing import Callable, Tuple
 
 import pyautogui
 
 from core.paths import APP_DIR
+from core.windows import list_visible_windows
 
 
 def _autodetect_tesseract() -> None:
@@ -154,6 +158,18 @@ for _d in '0123456789':
 _LEFT_MODIFIERS = {"shiftleft": "shift", "ctrlleft": "ctrl",
                    "altleft": "alt", "winleft": "win"}
 
+# Nomes que a biblioteca keyboard usa ao detectar uma tecla, e outras grafias comuns
+_KEY_ALIASES = {
+    "page up": "pageup", "page down": "pagedown", "print screen": "printscreen",
+    "caps lock": "capslock", "num lock": "numlock", "scroll lock": "scrolllock",
+    "windows": "win", "left windows": "winleft", "right windows": "winright", "menu": "apps",
+    "left shift": "shiftleft", "right shift": "shiftright", "left ctrl": "ctrlleft",
+    "right ctrl": "ctrlright", "left alt": "altleft", "right alt": "altright",
+    "alt gr": "altright", "altgr": "altright", "play/pause media": "playpause",
+    "volume mute": "volumemute", "volume up": "volumeup", "volume down": "volumedown",
+    "next track": "nexttrack", "previous track": "prevtrack", "plus": "+",
+}
+
 # ⚠ CRÍTICO em x64: sem argtypes, ctypes trunca o ponteiro LPINPUT a 32 bits
 # causando falha silenciosa intermitente do SendInput (cliques que não disparam).
 _user32 = ctypes.windll.user32
@@ -174,6 +190,8 @@ _kernel32.GlobalLock.argtypes   = [ctypes.c_void_p]
 _kernel32.GlobalLock.restype    = ctypes.c_void_p
 _kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
 _kernel32.GlobalUnlock.restype  = ctypes.c_int
+_kernel32.GlobalSize.argtypes   = [ctypes.c_void_p]
+_kernel32.GlobalSize.restype    = ctypes.c_size_t
 _kernel32.GlobalFree.argtypes   = [ctypes.c_void_p]
 _kernel32.GlobalFree.restype    = ctypes.c_void_p
 _user32.OpenClipboard.argtypes  = [ctypes.c_void_p]
@@ -203,10 +221,52 @@ _BTN_POST: dict[str, tuple[int, int, int]] = {
     "right":  (_WM_RBUTTONDOWN, _WM_RBUTTONUP, _MK_RBUTTON),
     "middle": (_WM_MBUTTONDOWN, _WM_MBUTTONUP, _MK_MBUTTON),
 }
+_CF_DIB, _CF_UNICODETEXT, _CF_HDROP = 8, 13, 15   # imagem, texto e arquivos copiados
 _CLR_INVALID = 0xFFFFFFFF   # GetPixel fora da área visível
 
 # Controles que o Windows não entrega como caractere: precisam ser a tecla
 _CHAR_KEYS = {"\n": "enter", "\t": "tab"}
+
+
+def _always() -> bool:
+    return True
+
+
+@functools.lru_cache(maxsize=64)
+def _load_template(image_data_b64: str):
+    """Imagem a procurar, em tons de cinza. None se estiver danificada."""
+    import cv2
+    import numpy as np
+    from PIL import Image
+    try:
+        image = Image.open(io.BytesIO(base64.b64decode(image_data_b64)))
+        return cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2GRAY)
+    except Exception:
+        return None
+
+
+def _locate(template, screen, threshold: float) -> tuple[int, int] | None:
+    """(x, y) de onde `template` mais se parece com `screen` (ambos em cinza), ou None.
+
+    Entre pontos praticamente iguais, como vários botões idênticos, vale o de cima.
+    """
+    import cv2
+    import numpy as np
+    if template.shape[0] > screen.shape[0] or template.shape[1] > screen.shape[1]:
+        return None
+    if template.std() < 1:
+        # Uma cor só: a correlação daria 100% em qualquer lugar da tela.
+        # Compara o tom, aceitando 6 níveis de diferença com 90% de semelhança.
+        diff = cv2.matchTemplate(screen, template, cv2.TM_SQDIFF) / template.size
+        score = 1 - np.sqrt(np.maximum(diff, 0)) / 64
+    else:
+        score = cv2.matchTemplate(screen, template, cv2.TM_CCOEFF_NORMED)
+    best = float(score.max())
+    # Uma cópia idêntica pode dar 0,9999 por arredondamento
+    if best < min(threshold, 0.999):
+        return None
+    y, x = np.unravel_index(np.argmax(score >= best - 0.005), score.shape)
+    return int(x), int(y)
 
 
 class WindowsDriver:
@@ -299,6 +359,7 @@ class WindowsDriver:
         smooth: bool = False,
         smooth_substeps_per_unit: int = 6,
         smooth_step_ms: int = 30,
+        keep_going: Callable[[], bool] = _always,
     ) -> None:
         """Rola o scroll vertical na posição dada via SendInput.
 
@@ -310,6 +371,7 @@ class WindowsDriver:
         smooth=True:  quebra cada unidade em N micro-scrolls com sleep entre eles
                       — visualmente fluido em navegadores, PDFs, leitores. Custa
                       |dy| * substeps eventos + (substeps-1) * sleeps.
+        keep_going: consultado a cada micro-scroll; False encerra a rolagem.
         """
         if x is not None and y is not None:
             nx, ny = self._normalize_coords(x, y)
@@ -322,6 +384,8 @@ class WindowsDriver:
         sub_delta = (_WHEEL_DELTA // sub_per_unit) * (1 if dy > 0 else -1)
         step_s = max(0, smooth_step_ms) / 1000
         for i in range(total):
+            if not keep_going():
+                return
             self._send_mouse(_MOUSEEVENTF_WHEEL, data=sub_delta)
             if step_s > 0 and i < total - 1:
                 time.sleep(step_s)
@@ -332,11 +396,13 @@ class WindowsDriver:
         x2: int, y2: int,
         duration_ms: int = 300,
         button: str = "left",
+        keep_going: Callable[[], bool] = _always,
     ) -> None:
         """Click-hold-drag de (x1,y1) até (x2,y2). Usa SendInput — funciona no Roblox.
 
         Interpola movimento em N passos durante duration_ms para parecer movimento real.
         Sem PostMessage — Raw Input aceita SendInput nativamente.
+        keep_going: consultado a cada movimento; False solta o botão onde estiver.
         """
         # 1. Move até origem
         nx, ny = self._normalize_coords(x1, y1)
@@ -350,6 +416,8 @@ class WindowsDriver:
             steps = max(10, duration_ms // 10)
             step_ms = duration_ms / steps / 1000
             for i in range(1, steps + 1):
+                if not keep_going():
+                    break
                 t = i / steps
                 cx = int(x1 + (x2 - x1) * t)
                 cy = int(y1 + (y2 - y1) * t)
@@ -379,16 +447,33 @@ class WindowsDriver:
             return
         value = _CHAR_KEYS.get(value, value)
         # Combo (ex: "ctrl+c") → SendInput scan codes
-        if "+" in value:
+        if "+" in value and value != "+":
             parts = [p.strip().lower() for p in value.split("+") if p.strip()]
+            if value.endswith("+"):
+                parts.append("+")   # ctrl++: o último + é a própria tecla
             if len(parts) >= 2:
                 self._send_combo_scancode(parts)
                 return
-        vk = _VK_MAP.get(value.lower())
-        if vk and not self._send_scancode(vk):
-            pyautogui.press(value)  # fallback se scan code = 0 (tecla não mapeada no layout)
-        elif not vk:
-            pyautogui.press(value)  # fallback para teclas fora do _VK_MAP
+        name, vk = self._key(value)
+        if vk and self._send_scancode(vk):
+            return
+        if len(name) == 1 and not name.isascii():
+            self._send_unicode(name)   # tecla que não existe neste teclado
+        else:
+            pyautogui.press(name)      # numpad, mídia, F13 em diante e símbolos com Shift
+
+    @staticmethod
+    def _key(value: str) -> tuple[str, int]:
+        """(nome, código virtual) da tecla. Código 0: só o pyautogui a conhece."""
+        name = value if len(value) == 1 else " ".join(value.lower().split())
+        name = _KEY_ALIASES.get(name, name)
+        vk = _VK_MAP.get(_LEFT_MODIFIERS.get(name, name.lower()), 0)
+        if not vk and len(name) == 1 and ord(name) < 0x10000:
+            # ç, ;, / e outros mudam de lugar conforme o teclado: pergunta ao Windows.
+            # O byte alto diz se precisaria de Shift, Ctrl ou Alt; 0xFFFF é "não existe".
+            code = int(ctypes.windll.user32.VkKeyScanW(ord(name))) & 0xFFFF
+            vk = code if code < 0x100 else 0
+        return name, vk
 
     def perform_key_down(self, key: str) -> None:
         """Pressiona uma tecla sem soltar. Combine com perform_key_up."""
@@ -399,8 +484,7 @@ class WindowsDriver:
         self._hold_key(key, down=False)
 
     def _hold_key(self, key: str, down: bool) -> None:
-        name = key.lower()
-        vk = _VK_MAP.get(_LEFT_MODIFIERS.get(name, name))
+        name, vk = self._key(key)
         scan = ctypes.windll.user32.MapVirtualKeyW(vk, 0) if vk else 0
         if not scan:
             (pyautogui.keyDown if down else pyautogui.keyUp)(name)
@@ -446,8 +530,8 @@ class WindowsDriver:
         num único SendInput para garantir que o OS não intercale outros eventos.
         Se qualquer tecla não mapeia para scan code, cai pra pyautogui.hotkey.
         """
-        vks = [_VK_MAP.get(k) for k in keys]
-        if any(v is None for v in vks):
+        keys, vks = map(list, zip(*map(self._key, keys)))
+        if not all(vks):
             pyautogui.hotkey(*keys)
             return
         # Resolve scan codes uma vez; se alguma der 0, fallback pra pyautogui
@@ -625,12 +709,26 @@ class WindowsDriver:
         """Retorna (x, y) da posição atual do cursor via pyautogui."""
         return pyautogui.position()
 
+    def window_exists(self, hwnd: int) -> bool:
+        """windll: user32.IsWindow — False se a janela foi fechada."""
+        return bool(ctypes.windll.user32.IsWindow(hwnd))
+
+    def find_window(self, hwnd: int, title: str) -> int:
+        """A própria janela, ou a de mesmo título se o programa foi reaberto. 0 se nenhuma."""
+        if self.window_exists(hwnd):
+            return hwnd
+        return next((other for other, name in list_visible_windows() if title and name == title), 0)
+
     def get_window_rect(self, hwnd: int) -> tuple[int, int, int, int] | None:
         """Retorna (left, top, width, height) da janela ou None se hwnd inválido.
+
+        Também None se estiver minimizada: o Windows a informa em (-32000, -32000).
 
         windll: user32.GetWindowRect — rect em coordenadas de tela
         """
         rect = wintypes.RECT()
+        if ctypes.windll.user32.IsIconic(hwnd):
+            return None
         if ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(rect)):
             return (rect.left, rect.top,
                     rect.right - rect.left, rect.bottom - rect.top)
@@ -662,41 +760,63 @@ class WindowsDriver:
                 + kernel32.GlobalAlloc/Lock/Unlock
         Retorna True em sucesso.
         """
-        CF_UNICODETEXT = 13
-        GMEM_MOVEABLE  = 0x0002
+        return self._write_clipboard({_CF_UNICODETEXT: text.encode("utf-16-le") + b"\x00\x00"})
 
-        # Outro app pode estar com o clipboard aberto (Ditto, ClipboardFusion,
-        # etc). 10 tentativas x 30ms = 300ms total de tolerancia — antes 100ms
-        # falhava com gerenciadores de clipboard ativos.
-        opened = False
-        for _ in range(10):
+    @staticmethod
+    def _open_clipboard(attempts: int) -> bool:
+        """Outro app pode estar com o clipboard aberto (Ditto, ClipboardFusion...): insiste."""
+        for _ in range(attempts):
             if _user32.OpenClipboard(None):
-                opened = True
-                break
+                return True
             time.sleep(0.03)
-        if not opened:
-            return False
+        return False
 
+    def _write_clipboard(self, contents: dict[int, bytes]) -> bool:
+        """Troca o conteúdo do clipboard por {formato: dados}."""
+        GMEM_MOVEABLE = 0x0002
+        if not self._open_clipboard(10):
+            return False
         try:
             _user32.EmptyClipboard()
-            # UTF-16 LE + terminador NUL duplo
-            buf = text.encode("utf-16-le") + b"\x00\x00"
-            h = _kernel32.GlobalAlloc(GMEM_MOVEABLE, len(buf))
-            if not h:
-                return False
-            ptr = _kernel32.GlobalLock(h)
-            if not ptr:
-                _kernel32.GlobalFree(h)
-                return False
-            ctypes.memmove(ptr, buf, len(buf))
-            _kernel32.GlobalUnlock(h)
-            # SetClipboardData transfere ownership do hmem para o sistema
-            if not _user32.SetClipboardData(CF_UNICODETEXT, h):
-                _kernel32.GlobalFree(h)
-                return False
+            for kind, data in contents.items():
+                h = _kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+                if not h:
+                    return False
+                ptr = _kernel32.GlobalLock(h)
+                if not ptr:
+                    _kernel32.GlobalFree(h)
+                    return False
+                ctypes.memmove(ptr, data, len(data))
+                _kernel32.GlobalUnlock(h)
+                # SetClipboardData transfere ownership do hmem para o sistema
+                if not _user32.SetClipboardData(kind, h):
+                    _kernel32.GlobalFree(h)
+                    return False
             return True
         finally:
             _user32.CloseClipboard()
+
+    def save_clipboard(self) -> dict[int, bytes]:
+        """O que está copiado, para devolver com restore_clipboard: texto, imagem ou arquivos."""
+        text = self.get_clipboard_text()
+        if text:
+            return {_CF_UNICODETEXT: text.encode("utf-16-le") + b"\x00\x00"}
+        contents: dict[int, bytes] = {}
+        if not self._open_clipboard(5):
+            return contents
+        try:
+            for kind in (_CF_DIB, _CF_HDROP):
+                h = _user32.GetClipboardData(kind)
+                ptr = _kernel32.GlobalLock(h) if h else None
+                if ptr:
+                    contents[kind] = ctypes.string_at(ptr, _kernel32.GlobalSize(h))
+                    _kernel32.GlobalUnlock(h)
+        finally:
+            _user32.CloseClipboard()
+        return contents
+
+    def restore_clipboard(self, contents: dict[int, bytes]) -> bool:
+        return self._write_clipboard(contents)
 
     def paste_text(self, text: str, preserve_clipboard: bool = True,
                     fast_mode: bool = False) -> bool:
@@ -718,12 +838,7 @@ class WindowsDriver:
             return True
         if fast_mode:
             preserve_clipboard = False
-        saved = ""
-        if preserve_clipboard:
-            try:
-                saved = self.get_clipboard_text()
-            except Exception:
-                pass
+        saved = self.save_clipboard() if preserve_clipboard else {}
         if not self.set_clipboard_text(text):
             return False
         # Delay pre-Ctrl+V: tempo do clipboard "assentar". 30ms era curto
@@ -736,10 +851,7 @@ class WindowsDriver:
         # race em hotstrings sequenciais — restaurava enquanto app ainda lia.
         if preserve_clipboard:
             time.sleep(0.15)
-            try:
-                self.set_clipboard_text(saved)
-            except Exception:
-                pass
+            self.restore_clipboard(saved)
         else:
             # Sem restore, basta um pequeno gap antes de devolver o controle
             time.sleep(0.03)
@@ -751,17 +863,10 @@ class WindowsDriver:
         windll: user32.OpenClipboard / GetClipboardData(CF_UNICODETEXT) /
                 CloseClipboard + kernel32.GlobalLock / GlobalUnlock
         """
-        CF_UNICODETEXT = 13
-        opened = False
-        for _ in range(5):
-            if _user32.OpenClipboard(None):
-                opened = True
-                break
-            time.sleep(0.02)
-        if not opened:
+        if not self._open_clipboard(5):
             return ""
         try:
-            h = _user32.GetClipboardData(CF_UNICODETEXT)
+            h = _user32.GetClipboardData(_CF_UNICODETEXT)
             if not h:
                 return ""
             ptr = _kernel32.GlobalLock(h)
@@ -777,8 +882,7 @@ class WindowsDriver:
     def has_opencv(self) -> bool:
         """True se opencv-python (cv2) estiver instalado.
 
-        Sem opencv, `pyautogui.locateOnScreen(..., confidence=X)` falha — a
-        feature de image_click / if_image / stop condition por imagem precisa dele.
+        image_click, if com imagem e condição de parada por imagem precisam dele.
         """
         try:
             import cv2  # noqa: F401
@@ -817,35 +921,32 @@ class WindowsDriver:
 
         timeout_ms=0 = uma única tentativa; >0 = retry até encontrar ou timeout.
         region: (x, y, w, h) limita a busca a uma área; None = todos os monitores.
-        Usa pyautogui.locate (requer Pillow + opencv-python).
+        Devolve o ponto MAIS parecido, não o primeiro que passa do limite: com
+        dois botões parecidos na tela, clica no certo. Requer opencv-python.
         """
         if not image_data_b64:
             return None
-        try:
-            import base64
-            import io
-            from PIL import Image
-        except ImportError:
+        if not self.has_opencv():
             return None
-        try:
-            tpl_img = Image.open(io.BytesIO(base64.b64decode(image_data_b64)))
-        except Exception:
+        template = _load_template(image_data_b64)
+        if template is None:
             return None
+        import cv2
+        import numpy as np
 
         # monotonic: imune a mudanças do relógio do sistema (NTP/DST)
         deadline = time.monotonic() + max(0, timeout_ms) / 1000
         while True:
             try:
                 left, top = (region or self.virtual_screen())[:2]
-                found = pyautogui.locate(
-                    tpl_img, self.grab_screen(region),
-                    confidence=max(0.5, min(1.0, threshold)),
-                )
+                screen = cv2.cvtColor(np.asarray(self.grab_screen(region).convert("RGB")),
+                                      cv2.COLOR_RGB2GRAY)
+                found = _locate(template, screen, max(0.5, min(1.0, threshold)))
             except Exception:
                 found = None
             if found:
-                return (int(found.left + left), int(found.top + top),
-                        int(found.width), int(found.height))
+                height, width = template.shape
+                return (found[0] + int(left), found[1] + int(top), width, height)
             if timeout_ms <= 0 or time.monotonic() >= deadline:
                 return None
             time.sleep(0.1)

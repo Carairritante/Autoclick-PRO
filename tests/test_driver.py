@@ -1,8 +1,11 @@
 import base64
+import io
 import sys
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
+from PIL import Image
 
 import core.driver as driver_module
 
@@ -101,12 +104,97 @@ def test_text_is_found_on_the_left_monitor(windows, monkeypatch, text, mode, box
     assert windows.find_text_on_screen(text, match_mode=mode) == box
 
 
-def test_image_is_found_on_the_left_monitor(windows, monkeypatch):
-    found = MagicMock(left=10, top=20, width=30, height=40)
-    monkeypatch.setattr(driver_module.pyautogui, "locate", lambda *a, **k: found)
-    monkeypatch.setattr(windows, "grab_screen", lambda region=None: "imagem")
+def noise(width, height, seed=1):
+    return np.random.default_rng(seed).integers(0, 255, (height, width, 3), np.uint8)
+
+
+def png(pixels) -> str:
+    buffer = io.BytesIO()
+    Image.fromarray(pixels).save(buffer, "PNG")
+    return base64.b64encode(buffer.getvalue()).decode()
+
+
+@pytest.fixture
+def screen(windows, monkeypatch):
+    """Tela falsa de 300 x 200, em um monitor à esquerda e acima do principal."""
+    pixels = noise(300, 200) // 8
+    monkeypatch.setattr(windows, "grab_screen", lambda region=None: Image.fromarray(pixels))
     monkeypatch.setattr(windows, "virtual_screen", lambda: (-1920, -100, 3840, 1180))
-    image = base64.b64encode(b"x").decode()
-    monkeypatch.setattr("PIL.Image.open", lambda f: MagicMock())
-    assert windows.find_image_on_screen(image) == (-1910, -80, 30, 40)
-    assert windows.find_image_on_screen(image, region=(500, 600, 100, 100)) == (510, 620, 30, 40)
+    return pixels
+
+
+def test_image_is_found_on_the_left_monitor(windows, screen):
+    icon = screen[80:110, 40:60]
+    assert windows.find_image_on_screen(png(icon)) == (-1880, -20, 20, 30)
+    assert windows.find_image_on_screen(png(icon), region=(500, 600, 300, 200)) == (540, 680, 20, 30)
+    assert windows.find_image_on_screen(png(icon), threshold=1.0)       # 100% também precisa achar
+    assert windows.find_image_on_screen(png(noise(20, 30, seed=9))) is None
+    assert windows.find_image_on_screen(png(noise(400, 30))) is None    # maior que a tela
+    assert windows.find_image_on_screen("não é imagem") is None
+
+
+def test_the_closest_image_wins_over_a_similar_one(windows, screen):
+    icon = noise(20, 20, seed=5)
+    alike = icon.copy()
+    alike[:4, :4] = 0
+    screen[10:30, 10:30], screen[100:120, 200:220] = alike, icon
+    assert windows.find_image_on_screen(png(icon), threshold=0.7)[:2] == (200 - 1920, 0)
+
+
+def test_the_first_of_identical_images_is_chosen(windows, screen):
+    icon = noise(20, 20, seed=5)
+    screen[150:170, 10:30] = screen[40:60, 200:220] = icon
+    assert windows.find_image_on_screen(png(icon))[:2] == (200 - 1920, -60)
+
+
+def test_single_color_image_does_not_match_everywhere(windows, screen):
+    button = np.full((12, 30, 3), 200, np.uint8)
+    assert windows.find_image_on_screen(png(button)) is None
+    screen[50:62, 70:100] = 200
+    assert windows.find_image_on_screen(png(button))[:2] == (70 - 1920, -50)
+
+
+@pytest.mark.parametrize("name, sent", [
+    ("page up", "pageup"), ("Print Screen", "printscreen"), ("right shift", "shiftright"),
+    ("+", "+"), ("enter", "enter"),
+])
+def test_detected_key_names_are_understood(windows, name, sent):
+    assert windows._key(name)[0] == sent
+
+
+@pytest.mark.parametrize("combo, keys", [("ctrl+c", ["ctrl", "c"]), ("ctrl++", ["ctrl", "+"])])
+def test_combos_are_split(windows, monkeypatch, combo, keys):
+    sent = []
+    monkeypatch.setattr(windows, "_send_combo_scancode", sent.append)
+    windows.perform_type("key", combo)
+    assert sent == [keys]
+
+
+def test_key_missing_from_the_keyboard_is_typed(windows, monkeypatch):
+    windows.windll.user32.VkKeyScanW.return_value = -1
+    typed = []
+    monkeypatch.setattr(windows, "_send_unicode", typed.append)
+    windows.perform_type("key", "ç")
+    assert typed == ["ç"]
+
+
+@pytest.mark.parametrize("move", [
+    lambda d, go: d.perform_drag(0, 0, 9, 9, duration_ms=60_000, keep_going=go),
+    lambda d, go: d.perform_scroll(dy=100, smooth=True, keep_going=go),
+])
+def test_long_moves_can_be_interrupted(windows, move):
+    windows.windll.user32.GetSystemMetrics.return_value = 100
+    flags = []
+    windows.windll.user32.SendInput.side_effect = lambda n, i, size: flags.append(i[0].mi.dwFlags)
+    left = iter([True, True, False])
+    move(windows, lambda: next(left))
+    assert len(flags) <= 5
+    assert (0x0002 in flags) == (flags[-1] == 0x0004)     # se apertou, soltou
+
+
+def test_reopened_window_is_found_by_title(windows, monkeypatch):
+    windows.windll.user32.IsWindow.side_effect = lambda hwnd: hwnd == 7
+    monkeypatch.setattr(driver_module, "list_visible_windows", lambda: [(7, "Jogo"), (8, "Outro")])
+    assert windows.find_window(7, "Mudou") == 7
+    assert windows.find_window(3, "Jogo") == 7
+    assert windows.find_window(3, "Fechado") == windows.find_window(3, "") == 0

@@ -30,6 +30,8 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Callable
 
+from core.files import set_aside, write_json
+
 
 @dataclass
 class Monitor:
@@ -109,6 +111,7 @@ class NtfyClient:
     # Intervalo do monitor loop — 2s é um bom compromisso entre responsividade
     # e custo (image/pixel checks são moderadamente caros)
     MONITOR_INTERVAL_S = 2.0
+    _LOST_WINDOW = -1   # janela escolhida, à espera de ser achada pelo título
     # Tag que marca mensagens publicadas pelo PC. Subscribe filtra essas pra
     # não tratar nossas próprias notificações como comandos (echo-back).
     # `desktop_computer` é uma tag conhecida do ntfy que vira o emoji 🖥️ no
@@ -123,6 +126,8 @@ class NtfyClient:
         # Comandos que o usuário autorizou serem aceitos do celular.
         # Vazio por padrão = nenhum comando funciona até user marcar.
         self._allowed_cmds: set[str] = set()
+        # True se a escolha veio do arquivo: uma lista vazia salva é "nenhum", não "ainda não escolhi"
+        self.chose_cmds = False
         self._running = False
         # Cancelamento da conexão atual. Cada start() cria o seu, para que uma
         # thread antiga, presa na leitura da rede, não volte a valer.
@@ -436,7 +441,11 @@ class NtfyClient:
         if not mon.target_hwnd:
             return None
         try:
-            return self._driver.get_window_rect(mon.target_hwnd)
+            found = self._driver.find_window(mon.target_hwnd, mon.target_win_name)
+            if not found:
+                return None
+            mon.target_hwnd = found
+            return self._driver.get_window_rect(found)
         except Exception:
             return None
 
@@ -541,10 +550,14 @@ class NtfyClient:
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
-        except (json.JSONDecodeError, OSError):
+        except OSError:
+            return
+        except ValueError:
+            set_aside(path)
             return
         try:
             self._topic_id = str(data.get("topic_id", "") or "")
+            self.chose_cmds = "allowed_cmds" in data
             self._allowed_cmds = set(data.get("allowed_cmds", []) or [])
             known = Monitor.__dataclass_fields__
             self._monitors = []
@@ -554,6 +567,10 @@ class NtfyClient:
                 # Filtra campos desconhecidos e campos runtime (_*)
                 kwargs = {k: v for k, v in m.items()
                           if k in known and not k.startswith("_")}
+                if kwargs.get("target_hwnd"):
+                    # O número da janela não vale mais depois que ela fecha, e o Windows
+                    # pode dá-lo a outra: procura de novo pelo título
+                    kwargs["target_hwnd"] = self._LOST_WINDOW
                 try:
                     self._monitors.append(Monitor(**kwargs))
                 except (TypeError, ValueError):
@@ -563,7 +580,6 @@ class NtfyClient:
 
     def save(self, path: str) -> None:
         """Atomic write — tmp + os.replace + fsync."""
-        os.makedirs(os.path.dirname(path), exist_ok=True)
         data = {
             "topic_id": self._topic_id,
             "allowed_cmds": sorted(self._allowed_cmds),
@@ -572,9 +588,4 @@ class NtfyClient:
                 for m in self._monitors
             ],
         }
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
+        write_json(path, data)

@@ -84,7 +84,6 @@ def test_app_starts_in_its_own_folder(windows):
 @pytest.fixture
 def var_file(tmp_path, monkeypatch):
     monkeypatch.setattr(pv, "PERSISTENT_VARS_PATH", str(tmp_path / "vars.json"))
-    monkeypatch.setattr(pv, "PROFILES_DIR", str(tmp_path))
     return tmp_path / "vars.json"
 
 
