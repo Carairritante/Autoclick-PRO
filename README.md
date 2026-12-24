@@ -189,8 +189,8 @@ Estrutura:
 
 | Versão | Destaques |
 |--------|-----------|
-| **v2.10** | Confere o macro antes de executar (passos incompletos, destinos removidos, teclas em conflito), esconde o app durante o macro, clica só enquanto a tecla está apertada e atualiza dentro do app |
 | **v2.11** | Leitura de tela (OCR e busca de imagem) vira um download opcional: instalador menor, e o app só a carrega quando um macro usa |
+| **v2.10** | Confere o macro antes de executar (passos incompletos, destinos removidos, teclas em conflito), esconde o app durante o macro, clica só enquanto a tecla está apertada e atualiza dentro do app |
 | **v2.9** | Revisão do motor e da interface: dezenas de correções |
 | **v2.8** | Interface Estúdio: telas novas com animações, modo escuro e claro, busca de ações, marcação de pontos com lupa e cliques por tempo. Siglas com Shift, como `:oi:`, passam a funcionar |
 | **v2.7** | Correções: loops duplicados ao parar/iniciar rápido, parada no canto da tela em macros, vários monitores, sessão salva sozinha, repetições no perfil, gravador com arraste/duplo clique/teclas seguradas, `/resume` |
