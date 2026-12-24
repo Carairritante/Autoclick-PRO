@@ -201,7 +201,9 @@ class MacroRecorder:
     def _on_mouse_click(self, x, y, button, pressed) -> None:
         if not self._running:
             return
-        btn = _BTN_MAP.get(str(button), "left")
+        btn = _BTN_MAP.get(str(button))
+        if btn is None:
+            return   # botões laterais: o app não os reproduz, e virariam cliques à esquerda
         now = time.monotonic()
         with self._lock:
             if pressed:

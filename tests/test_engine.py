@@ -230,7 +230,8 @@ def test_pause_does_not_consume_the_wait(driver):
 
 def test_paste_mode_respects_the_interval_and_returns_the_clipboard(driver):
     clipboard = ["meu texto"]
-    driver.get_clipboard_text = lambda: clipboard[0]
+    driver.save_clipboard = lambda: clipboard[0]
+    driver.restore_clipboard = lambda text: clipboard.__setitem__(0, text)
     driver.set_clipboard_text = lambda text: clipboard.__setitem__(0, text) or True
     loop = TypeLoop(driver)
     loop.configure(text="oi", interval_ms=400, rep_mode="infinite", rep_count=1, delay_s=0,

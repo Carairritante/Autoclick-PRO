@@ -19,12 +19,11 @@ Cada regra é um dict (serializado em profiles/scheduler.json):
     "macro_target": "1" | "/path/to.json",
   }
 
-O worker checa a cada 30s. Para evitar dispatch duplo dentro do mesmo
+O worker checa a cada segundo, então a regra dispara no começo do minuto. Para evitar dispatch duplo dentro do mesmo
 minuto (se checkagem cair 2x na mesma janela HH:MM), usa _last_fired[id].
 """
 from __future__ import annotations
 
-import json
 import os
 import threading
 import time
@@ -32,6 +31,8 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Callable
+
+from core.files import read_json, set_aside, write_json
 
 
 @dataclass
@@ -62,12 +63,12 @@ def rule_to_dict(r: ScheduleRule) -> dict:
 
 
 class SchedulerWorker:
-    """Thread daemon que checa regras a cada 30s.
+    """Thread daemon que checa regras a cada segundo.
 
     on_fire(rule) é chamado quando regra dispara — quem implementa decide
     como carregar/rodar o macro (precisa ser thread-safe via app.after).
     """
-    CHECK_INTERVAL_S = 30
+    CHECK_INTERVAL_S = 1
 
     def __init__(self) -> None:
         self._rules: list[ScheduleRule] = []
@@ -79,12 +80,20 @@ class SchedulerWorker:
 
     # ── persistência ────────────────────────────────────────────────────
     def load(self, path: str) -> None:
-        try:
-            with open(path, encoding="utf-8") as f:
-                data = json.load(f)
-            rules = [rule_from_dict(r) for r in data.get("rules", [])]
-        except (OSError, ValueError, TypeError, AttributeError):
+        if not os.path.exists(path):
             return
+        data = read_json(path)
+        if data is None:
+            set_aside(path)
+            return
+        rules = []
+        for item in data.get("rules") or []:   # uma regra danificada não derruba as outras
+            try:
+                rule = rule_from_dict(item)
+                rule.weekdays = list(rule.weekdays or [])
+                rules.append(rule)
+            except (TypeError, AttributeError):
+                pass
         with self._lock:
             self._rules = rules
 
@@ -92,13 +101,7 @@ class SchedulerWorker:
         """Atomic write — evita corromper arquivo se app crashar no meio."""
         with self._lock:
             data = {"rules": [rule_to_dict(r) for r in self._rules]}
-        tmp = path + ".tmp"
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
+        write_json(path, data)
 
     # ── CRUD ────────────────────────────────────────────────────────────
     def get_all(self) -> list[ScheduleRule]:
@@ -154,11 +157,7 @@ class SchedulerWorker:
                 self._tick()
             except Exception:
                 pass    # nunca derruba o worker
-            # Sleep em pequenos pedaços pra responder rápido a stop()
-            for _ in range(self.CHECK_INTERVAL_S):
-                if not self._running:
-                    return
-                time.sleep(1)
+            time.sleep(self.CHECK_INTERVAL_S)
 
     def _tick(self) -> None:
         now = datetime.now()

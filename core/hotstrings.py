@@ -16,6 +16,8 @@ from typing import Callable
 
 import keyboard
 
+from core.files import set_aside, write_json
+
 
 # Scan codes em vez de nomes: o Windows em português traduz nomes como "right shift"
 _SHIFT_SCANS   = {42, 54}
@@ -54,19 +56,16 @@ class HotstringManager:
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
-        except (ValueError, OSError):
+        except OSError:
+            data = []
+        except ValueError:
+            set_aside(path)
             data = []
         self._hotstrings = ([h for h in data if isinstance(h, dict)]
                             if isinstance(data, list) else [])
 
     def save(self, path: str) -> None:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self._hotstrings, f, indent=2, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
+        write_json(path, self.get_all())
 
     def get_all(self) -> list[dict]:
         with self._lock:
@@ -135,24 +134,23 @@ class HotstringManager:
             if len(self._buffer) > self.BUFFER_SIZE:
                 del self._buffer[: len(self._buffer) - self.BUFFER_SIZE]
             text = "".join(self._buffer)
-            for hs in self._hotstrings:
-                if not hs.get("enabled", True):
-                    continue
-                trig = hs.get("trigger", "")
-                if trig and text.endswith(trig):
-                    expand = hs.get("expand", "")
-                    force = bool(hs.get("force_type", False))
-                    self._buffer.clear()
-                    # Schedule fora do hook pra não bloquear o keyboard
-                    threading.Thread(
-                        target=self._expand,
-                        args=(len(trig), expand, force),
-                        daemon=True,
-                    ).start()
-                    if self.on_expand:
-                        try: self.on_expand(trig)
-                        except Exception: pass
-                    return
+            # A sigla mais longa ganha: com "oi" e ":oi" na lista, ":oi" não vira ":" + "oi"
+            matches = [hs for hs in self._hotstrings if hs.get("enabled", True)
+                       and hs.get("trigger") and text.endswith(hs["trigger"])]
+            if not matches:
+                return
+            chosen = max(matches, key=lambda hs: len(hs["trigger"]))
+            trigger = chosen["trigger"]
+            self._buffer.clear()
+            # Schedule fora do hook pra não bloquear o keyboard
+            threading.Thread(
+                target=self._expand,
+                args=(len(trigger), chosen.get("expand", ""), bool(chosen.get("force_type", False))),
+                daemon=True,
+            ).start()
+            if self.on_expand:
+                try: self.on_expand(trigger)
+                except Exception: pass
 
     def _expand(self, trigger_len: int, expand_text: str,
                  force_type: bool = False) -> None:

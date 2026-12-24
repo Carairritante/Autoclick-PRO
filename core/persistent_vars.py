@@ -7,7 +7,7 @@ Storage: profiles/persistent_vars.json — flat dict {nome: valor}.
 
 Uso no engine:
   - MacroContext carrega via `load_all()` em __init__
-  - Engine chama `save_one(name, value)` apos cada update de var que comeca com '$'
+  - Engine chama `save_many(values)` no maximo 1x por segundo e ao fim do macro
 
 Falhas de IO sao silenciosas (return defaults) — persistir nunca pode
 quebrar a execucao do macro.
@@ -15,11 +15,11 @@ quebrar a execucao do macro.
 from __future__ import annotations
 
 import json
-import os
 import threading
 from typing import Any
 
-from core.paths import PERSISTENT_VARS_PATH, PROFILES_DIR
+from core.files import set_aside, write_json
+from core.paths import PERSISTENT_VARS_PATH
 
 # Lock de processo unico — protege escritas concorrentes se um dia rodar
 # mais de um macro ao mesmo tempo.
@@ -32,23 +32,21 @@ def is_persistent_name(name: str) -> bool:
 
 
 def _read() -> dict[str, Any]:
-    """Conteúdo do arquivo; vazio se não existir ou estiver danificado."""
+    """Conteúdo do arquivo; vazio se não existir ou estiver danificado (guarda uma cópia)."""
     try:
         with open(PERSISTENT_VARS_PATH, encoding="utf-8") as f:
             data = json.load(f)
-    except (OSError, ValueError):
+    except OSError:
+        return {}
+    except ValueError:
+        set_aside(PERSISTENT_VARS_PATH)
         return {}
     return data if isinstance(data, dict) else {}
 
 
 def _write(data: dict[str, Any]) -> bool:
-    """Grava em arquivo temporário e troca: uma queda no meio não apaga nada."""
-    tmp = PERSISTENT_VARS_PATH + ".tmp"
     try:
-        os.makedirs(PROFILES_DIR, exist_ok=True)
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-        os.replace(tmp, PERSISTENT_VARS_PATH)
+        write_json(PERSISTENT_VARS_PATH, data)
         return True
     except (OSError, TypeError, ValueError):
         return False
@@ -68,10 +66,13 @@ def save_all(data: dict[str, Any]) -> bool:
 
 def save_one(name: str, value: Any) -> bool:
     """Atualiza uma unica variavel no arquivo, preservando as demais."""
-    if not is_persistent_name(name):
-        return False
+    return is_persistent_name(name) and save_many({name: value})
+
+
+def save_many(values: dict[str, Any]) -> bool:
+    """Atualiza várias variáveis de uma vez, preservando as demais."""
     with _LOCK:
-        return _write({**_read(), name: value})
+        return _write({**_read(), **values})
 
 
 def delete_one(name: str) -> bool:

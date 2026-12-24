@@ -150,6 +150,7 @@ class MacroScript:
     pos_x: str = "500"
     pos_y: str = "400"
     seq_positions: list = field(default_factory=list)
+    simultaneous: bool = False   # clica em todos os pontos de uma vez
     rep_mode: str = "infinite"
     rep_count: str = "100"
     rep_seconds: str = "60"      # usado quando rep_mode == "time"
@@ -192,6 +193,10 @@ class UIProfile:
     # Hotstring fast mode: pula a restauracao do clipboard apos expandir
     # (~3x mais rapido, mas o usuario perde o que tinha copiado antes).
     hotstring_fast_mode: bool = False
+    # O que estava ligado ao fechar o app volta ligado
+    hotstrings_on: bool = False
+    phone_on: bool = False
+    record_keyboard: bool = True
 
 
 # ── Serialização ──────────────────────────────────────────────────────────────
@@ -239,7 +244,7 @@ def script_from_dict(d: dict[str, Any]) -> MacroScript:
 
 def load_script(path: str) -> MacroScript:
     """Lê o macro de um perfil salvo (slot ou arquivo) sem alterar a UI."""
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8-sig") as f:
         return script_from_dict(json.load(f))
 
 
@@ -260,8 +265,8 @@ def rep_settings(script: MacroScript) -> tuple[int | None, int, float]:
     """(repetições ou None = infinito, delay entre loops em ms, velocidade)."""
     def number(value, kind, default):
         try:
-            return kind(value or default)
-        except (TypeError, ValueError):
+            return kind(float(str(value).replace(",", ".") or default))
+        except (ValueError, OverflowError):
             return default
 
     count = None

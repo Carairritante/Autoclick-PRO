@@ -21,6 +21,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from core import multi_roblox, paths
 from core.driver import WindowsDriver
 from core.engine import MacroRunner
+from core.files import read_json, set_aside, write_json
 from core.hotstrings import HotstringManager
 from core.macro_schema import (MacroScript, MacroStep, StopCondition, UIProfile, load_script, macrostep_from_dict,
                                macrostep_to_dict, profile_to_dict, rep_settings, script_from_dict,
@@ -39,32 +40,11 @@ DEFAULT_COMMANDS = {"stop", "pause", "resume", "run", "status", "screen", "help"
 
 
 def number(value: object, kind: type = int, default: float = 0) -> float:
-    """Converte o texto de um campo, tolerando vazio e vírgula."""
+    """Converte o texto de um campo, tolerando vazio, vírgula e casas decimais."""
     try:
-        return kind(str(value).strip().replace(",", ".") or default)
-    except ValueError:
+        return kind(float(str(value).strip().replace(",", ".") or default))
+    except (ValueError, OverflowError):
         return default
-
-
-def write_json(path: str, data: dict) -> None:
-    """Grava por completo ou não grava: um corte de energia não estraga o arquivo."""
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
-
-
-def read_json(path: str) -> dict | None:
-    """Lê um JSON; None se não existir ou estiver ilegível."""
-    try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else None
-    except (OSError, ValueError):
-        return None
 
 
 class Controller(QObject):
@@ -105,11 +85,9 @@ class Controller(QObject):
         self.steps: list[MacroStep] = []
         self.stops: list[StopCondition] = []
         self.slot_names = ["", "", ""]
-        self.simultaneous = False
         self.use_target = False
         self.target_hwnd, self.target_title = 0, ""
         self.step_by_step = False
-        self.record_keyboard = True
 
         self.clicking = self.typing = self.macro_running = False
         self.recording = self.preparing = False
@@ -117,6 +95,8 @@ class Controller(QObject):
         self._click_start = 0.0
         self.overlay_pos: tuple[int, int] | None = None
         self.variables: dict[str, str] = {}
+        self._fresh: dict[str, tuple[Callable, tuple]] = {}   # avisos do motor à espera da interface
+        self._fresh_lock = threading.Lock()
         self.phone_status = "disconnected"   # ou connecting, connected
         self._undo: list[list[MacroStep]] = []
         self._debug: threading.Event | None = None
@@ -142,7 +122,7 @@ class Controller(QObject):
         os.makedirs(paths.PROFILES_DIR, exist_ok=True)
         self.remote = Remote(self)
         self.ntfy.load(paths.NTFY_CONFIG_PATH)
-        if not self.ntfy.get_allowed_cmds():
+        if not self.ntfy.chose_cmds:
             self.ntfy.set_allowed_cmds(set(DEFAULT_COMMANDS))
         self.ntfy.on_command = lambda cmd, arg: self.post(lambda: self.remote.handle(cmd, arg))
         self.ntfy.on_status_change = lambda status: self.post(lambda: self._set_phone_status(status))
@@ -155,6 +135,10 @@ class Controller(QObject):
         self.scheduler.on_fire = lambda rule: self.post(lambda: self.fire_rule(rule))
         self._restore_session()
         self.bind_hotkeys()
+        if self.prefs.hotstrings_on:
+            self.set_hotstrings_on(True)
+        if self.prefs.phone_on and self.ntfy.has_topic():
+            self.set_phone_on(True)
         self.scheduler.start()
         self._autosave.start()
 
@@ -175,6 +159,40 @@ class Controller(QObject):
     def post(self, fn: Callable[[], None]) -> None:
         """Executa `fn` na thread da interface."""
         self._call.emit(fn)
+
+    def _post_latest(self, key: str, fn: Callable, *args) -> None:
+        """Como `post`, mas guarda só o aviso mais novo de cada `key`.
+
+        Um macro rápido muda de passo milhares de vezes por segundo. Uma fila com
+        todos esses avisos travaria a tela e atrasaria o Parar.
+        """
+        with self._fresh_lock:
+            waiting = bool(self._fresh)
+            self._fresh[key] = (fn, args)
+        if not waiting:
+            self.post(self._deliver_latest)
+
+    def _deliver_latest(self) -> None:
+        with self._fresh_lock:
+            fresh, self._fresh = self._fresh, {}
+        for fn, args in fresh.values():
+            fn(*args)
+
+    @property
+    def simultaneous(self) -> bool:
+        return self.script.simultaneous
+
+    @simultaneous.setter
+    def simultaneous(self, on: bool) -> None:
+        self.script.simultaneous = on
+
+    @property
+    def record_keyboard(self) -> bool:
+        return self.prefs.record_keyboard
+
+    @record_keyboard.setter
+    def record_keyboard(self, on: bool) -> None:
+        self.prefs.record_keyboard = on
 
     def _when_current(self, counter: str, fn: Callable[[], None]) -> Callable[[], None]:
         """Aviso do motor que só vale para a execução que começa agora, não para a próxima."""
@@ -198,8 +216,8 @@ class Controller(QObject):
     # ─────────────────────────────────────────────────────────────
     def interval_ms(self) -> int:
         s = self.script
-        total = (number(s.interval_h) * 3_600_000 + number(s.interval_m) * 60_000
-                 + number(s.interval_s) * 1000 + number(s.interval_ms))
+        total = (number(s.interval_h, float) * 3_600_000 + number(s.interval_m, float) * 60_000
+                 + number(s.interval_s, float) * 1000 + number(s.interval_ms, float))
         return max(1, int(total))
 
     def set_interval(self, ms: int) -> None:
@@ -222,6 +240,8 @@ class Controller(QObject):
         s = self.script
         if s.pos_mode == "sequence" and not s.seq_positions:
             self.toast.emit("Adicione pelo menos um ponto à lista.", "warning")
+            return
+        if self._still_recording() or not self._target_ready():
             return
         if self.typing:
             self.stop_typing()
@@ -249,12 +269,35 @@ class Controller(QObject):
             on_overlay_update=self._note_position,
             on_stop=self._when_current("_click_run", self.stop_clicking),
             on_play_sound=self.play_tick,
+            on_warning=self._engine_warning,
         )
         self.clicking = True
         if s.rep_mode == "time":
-            self._stop_after.start(max(1, number(s.rep_seconds, default=60)) * 1000)
+            seconds = min(2_000_000, max(1, number(s.rep_seconds, default=60)))   # o QTimer vai até 24 dias
+            self._stop_after.start(seconds * 1000)
         loop.start()
         self.running_changed.emit()
+
+    def _still_recording(self) -> bool:
+        if self.recording or self.preparing:
+            self.toast.emit("Termine a gravação antes de começar.", "warning")
+            return True
+        return False
+
+    def _target_ready(self) -> bool:
+        """Confere a janela escolhida e a procura de novo se o programa foi reaberto."""
+        if not self.use_target:
+            return True
+        hwnd = self.driver.find_window(self.target_hwnd, self.target_title)
+        if not hwnd:
+            self.toast.emit(f"A janela “{self.target_title or 'escolhida'}” não está aberta.", "warning")
+            return False
+        self.target_hwnd = hwnd
+        return True
+
+    def _engine_warning(self, text: str) -> None:
+        """Falha que não para o motor; pode vir de outra thread."""
+        self.post(lambda: self.toast.emit(text, "warning"))
 
     def _note_position(self, x: int, y: int) -> None:
         self.overlay_pos = (x, y)
@@ -287,6 +330,8 @@ class Controller(QObject):
         s = self.script
         if not s.type_text:
             self.toast.emit("Escreva um texto antes de começar.", "warning")
+            return
+        if self._still_recording():
             return
         if self.clicking:
             self.stop_clicking()
@@ -342,8 +387,7 @@ class Controller(QObject):
         if not steps:
             self.toast.emit("O macro ainda não tem passos.", "warning")
             return False
-        if self.recording or self.preparing:
-            self.toast.emit("Termine a gravação antes de executar.", "warning")
+        if self._still_recording() or not self._target_ready():
             return False
         if self.clicking:
             self.stop_clicking()
@@ -361,15 +405,19 @@ class Controller(QObject):
         def current(fn: Callable, *args) -> None:
             self.post(lambda: fn(*args) if run == self._run_id else None)
 
+        def latest(key: str, fn: Callable, *args) -> None:
+            self._post_latest(key, lambda: fn(*args) if run == self._run_id else None)
+
         self.runner.get_sequential_runner().start(
             steps=steps, repeat_count=count, loop_delay_ms=loop_delay,
-            on_step=None if external else lambda i: current(self.step_active.emit, i),
+            on_step=None if external else lambda i: latest("passo", self.step_active.emit, i),
             on_stop=lambda: current(self.stop_macro),
             target_hwnd=self.target_hwnd if self.use_target else 0,
             speed=speed, step_event=self._debug,
-            on_variable_change=lambda n, v: current(self._on_variable, n, v),
+            on_variable_change=lambda n, v: latest(f"variável {n}", self._on_variable, n, v),
             stop_conditions=stops,
-            on_stop_condition=lambda why: current(self._on_condition, why))
+            on_stop_condition=lambda why: current(self._on_condition, why),
+            on_warning=self._engine_warning)
         self.macro_running = True
         self.external = name if external else ""
         self.running_changed.emit()
@@ -641,6 +689,7 @@ class Controller(QObject):
     def set_hotstrings_on(self, on: bool) -> None:
         self.hotstrings.fast_mode = bool(self.prefs.hotstring_fast_mode)
         self.hotstrings.start() if on else self.hotstrings.stop()
+        self.prefs.hotstrings_on = on
         self.hotstrings_changed.emit()
 
     def set_fast_mode(self, on: bool) -> None:
@@ -708,6 +757,7 @@ class Controller(QObject):
             self.ntfy.start()
         else:
             self.ntfy.stop()
+        self.prefs.phone_on = on
         self.phone_changed.emit()
 
     def new_pairing(self) -> None:
@@ -765,9 +815,11 @@ class Controller(QObject):
 
     def apply_script(self, script: MacroScript) -> None:
         """Abre um perfil no editor."""
-        self.steps = [macrostep_from_dict(d) for d in script.macro_steps or [] if isinstance(d, dict)]
-        self.stops = [stop_cond_from_dict(d) for d in script.stop_conditions or [] if isinstance(d, dict)]
+        # Lê tudo antes de trocar: um arquivo ruim não pode deixar metade aberta
+        steps = [macrostep_from_dict(d) for d in script.macro_steps or [] if isinstance(d, dict)]
+        stops = [stop_cond_from_dict(d) for d in script.stop_conditions or [] if isinstance(d, dict)]
         script.seq_positions = [p for p in script.seq_positions or [] if isinstance(p, dict)]
+        self.steps, self.stops = steps, stops
         for f in fields(MacroScript):   # arquivos antigos podem trazer números onde esperamos texto
             if f.type == "str" and not isinstance(getattr(script, f.name), str):
                 setattr(script, f.name, str(getattr(script, f.name)))
@@ -804,11 +856,14 @@ class Controller(QObject):
     def load_file(self, path: str) -> bool:
         """Abre um perfil. As teclas e o som são do app e não mudam."""
         try:
-            with open(path, encoding="utf-8") as f:
-                self.apply_script(script_from_dict(json.load(f)))
+            before = copy.deepcopy(self.steps)
+            self.apply_script(load_script(path))
         except (OSError, KeyError, TypeError, ValueError, AttributeError):
             self.toast.emit("Este arquivo não pôde ser aberto. Nada foi alterado.", "error")
             return False
+        if before:
+            self._undo.append(before)      # Desfazer traz de volta o macro que estava aberto
+            self.steps_changed.emit()
         self.toast.emit("Perfil aberto", "success")
         return True
 
@@ -846,10 +901,7 @@ class Controller(QObject):
             self.apply_prefs(prefs)
         except Exception:
             # Guarda o arquivo ruim em vez de gravar por cima dele
-            try:
-                os.replace(paths.SESSION_PATH, paths.SESSION_PATH + ".corrompido")
-            except OSError:
-                pass
+            set_aside(paths.SESSION_PATH)
             QTimer.singleShot(600, lambda: self.toast.emit(
                 "A sessão anterior não pôde ser lida. Guardei uma cópia dela.", "warning"))
 
